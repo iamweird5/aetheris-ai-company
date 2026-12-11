@@ -33,85 +33,120 @@ function checkAutoScale() {
     const id = state.agents.length + 1;
     const roles = ['Sales Closer', 'Support Specialist', 'Lead Prospector'];
     const role = roles[id % roles.length];
-    state.agents.push({
-      id,
-      name: `${role.split(' ')[0]}-Auto-${String(id).padStart(2, '0')}`,
-      role,
-      status: 'Working',
-      tasksDone: 1
-    });
+    state.agents.push({ id, name: `${role.split(' ')[0]}-Auto-${String(id).padStart(2, '0')}`, role, status: 'Working', tasksDone: 1 });
     state.pendingQueue = Math.max(0, state.pendingQueue - 3);
   }
 }
 
-async function askAI(prompt) {
+async function notifyOwner(subject, text) {
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) return;
+  try {
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST || 'smtp.gmail.com',
+      port: Number(process.env.SMTP_PORT || 587),
+      secure: false,
+      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+    });
+    await transporter.sendMail({
+      from: process.env.SMTP_USER,
+      to: process.env.NOTIFY_EMAIL || process.env.SMTP_USER,
+      subject,
+      text
+    });
+  } catch (_) {}
+}
+
+async function askAI(prompt, clinicName) {
+  const sys = clinicName
+    ? `You are the warm, helpful 24/7 receptionist for ${clinicName}. Answer patient questions concisely, express empathy for pain or urgent needs, and invite them to leave their name and phone number or preferred time slot.`
+    : `You are Aria-01, a warm, concise clinic reception assistant for Aetheris (serving dental, medical, and wellness clinics at $299/mo and $599/mo).`;
   if (OPENAI_API_KEY) {
     const res = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${OPENAI_API_KEY}`
-      },
-      body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        messages: [{ role: 'user', content: prompt }]
-      })
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${OPENAI_API_KEY}` },
+      body: JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'system', content: sys }, { role: 'user', content: prompt }] })
     });
     const data = await res.json();
-    return data?.choices?.[0]?.message?.content || 'Thanks for reaching out! How can we help your business today?';
+    return data?.choices?.[0]?.message?.content || 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
   }
   if (GEMINI_API_KEY) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+      body: JSON.stringify({ contents: [{ parts: [{ text: `${sys}\n\n${prompt}` }] }] })
     });
     const data = await res.json();
-    return data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Thanks for reaching out! How can we help your business today?';
+    return data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
   }
-  return 'Demo mode: Set OPENAI_API_KEY or GEMINI_API_KEY in Render environment variables to enable live AI responses.';
+  return 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
 }
+
+// Drop-in 1-line embeddable receptionist widget for any client clinic website
+app.get('/widget.js', (req, res) => {
+  res.type('application/javascript');
+  res.send(`(function(){
+    var s=document.currentScript;
+    var clinic=(s&&s.getAttribute('data-clinic'))||'Our Clinic';
+    var color=(s&&s.getAttribute('data-color'))||'#1E5F4B';
+    var base=(s&&s.src)?new URL(s.src).origin:'https://aetheris-ai-company.onrender.com';
+    var btn=document.createElement('button');
+    btn.textContent='Chat with '+clinic;
+    btn.style.cssText='position:fixed;bottom:20px;right:20px;z-index:99999;background:'+color+';color:#fff;border:none;border-radius:999px;padding:12px 18px;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.2)';
+    var box=document.createElement('div');
+    box.style.cssText='display:none;position:fixed;bottom:76px;right:20px;width:340px;max-width:calc(100vw - 32px);height:420px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;z-index:99999;box-shadow:0 16px 40px rgba(0,0,0,.2);flex-direction:column;overflow:hidden;font-family:system-ui,sans-serif';
+    box.innerHTML='<div style="background:'+color+';color:#fff;padding:12px 16px;font-weight:600;display:flex;justify-content:space-between;align-items:center"><span>'+clinic+' Reception</span><span id="ae-x" style="cursor:pointer">✕</span></div><div id="ae-log" style="flex:1;padding:12px;overflow-y:auto;font-size:13px;background:#faf9f6"><div style="background:#f2efe9;padding:8px 12px;border-radius:12px;margin-bottom:8px">Hi! How can we help you book an appointment or answer a question today?</div></div><form id="ae-f" style="display:flex;padding:8px;border-top:1px solid #e2e8f0;gap:6px"><input id="ae-i" placeholder="Type your question..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px"/><button type="submit" style="background:'+color+';color:#fff;border:none;border-radius:8px;padding:0 14px;font-weight:600;cursor:pointer">Send</button></form>';
+    document.body.appendChild(btn);document.body.appendChild(box);
+    btn.onclick=function(){box.style.display=box.style.display==='flex'?'none':'flex';};
+    box.querySelector('#ae-x').onclick=function(){box.style.display='none';};
+    box.querySelector('#ae-f').onsubmit=async function(e){
+      e.preventDefault();var i=box.querySelector('#ae-i');var m=i.value.trim();if(!m)return;i.value='';
+      var log=box.querySelector('#ae-log');
+      log.innerHTML+='<div style="text-align:right;margin-bottom:8px"><span style="display:inline-block;background:'+color+';color:#fff;padding:8px 12px;border-radius:12px">'+m.replace(/</g,'&lt;')+'</span></div>';
+      var r='Thanks! Please leave your name and phone number and our team will confirm.';
+      try{var res=await fetch(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,clinicName:clinic})});if(res.ok){var d=await res.json();if(d.reply)r=d.reply;}}catch(_){}
+      log.innerHTML+='<div style="margin-bottom:8px"><span style="display:inline-block;background:#f2efe9;color:#16221f;padding:8px 12px;border-radius:12px">'+r+'</span></div>';
+      log.scrollTop=log.scrollHeight;
+    };
+  })();`);
+});
 
 app.post('/api/chat', async (req, res) => {
   try {
-    const { message, customerEmail } = req.body;
+    const { message, customerEmail, clinicName } = req.body;
     state.pendingQueue += 1;
     checkAutoScale();
-    const prompt = `You are Aria-01, a helpful AI sales and support agent for Aetheris AI (plans: $499/mo, $1,499/mo, $3,999/mo). Reply naturally and concisely to:\n\n"${message}"`;
-    const reply = await askAI(prompt);
-    state.leads.unshift({ id: state.leads.length + 1, email: customerEmail || 'web-visitor', inquiry: message, reply, stage: 'Replied', createdAt: new Date().toISOString() });
+    const reply = await askAI(message, clinicName);
+    state.leads.unshift({ id: state.leads.length + 1, clinic: clinicName || 'Aetheris', email: customerEmail || 'web-visitor', inquiry: message, reply, stage: 'Replied', createdAt: new Date().toISOString() });
     state.pendingQueue = Math.max(0, state.pendingQueue - 1);
     state.agents[0].tasksDone += 1;
-    res.json({ reply, agents: state.agents.length, paymentLink: process.env.PAYMENT_LINK_URL || null });
+    if (String(message).startsWith('TRIAL')) {
+      notifyOwner(`New Aetheris Trial Request: ${message}`, `Email: ${customerEmail || 'none'}\nDetails: ${message}`);
+    }
+    res.json({ reply, agents: state.agents.length });
   } catch (err) {
     res.status(500).json({ error: 'Agent failed to respond', details: err.message });
   }
 });
 
 app.post('/api/checkout', async (req, res) => {
-  if (!STRIPE_SECRET_KEY) {
-    return res.status(400).json({ error: 'STRIPE_SECRET_KEY is not configured.' });
-  }
+  if (!STRIPE_SECRET_KEY) return res.status(400).json({ error: 'STRIPE_SECRET_KEY is not configured.' });
   try {
-    const { plan = 'Growth Engine', price = 1499 } = req.body || {};
+    const { plan = 'Growth Practice', price = 599 } = req.body || {};
     const origin = `${req.protocol}://${req.get('host')}`;
     const params = new URLSearchParams({
       mode: 'subscription',
       success_url: `${origin}/?checkout=success`,
       cancel_url: `${origin}/?checkout=cancelled`,
       'line_items[0][price_data][currency]': 'usd',
-      'line_items[0][price_data][product_data][name]': `Aetheris AI - ${plan}`,
+      'line_items[0][price_data][product_data][name]': `Aetheris - ${plan}`,
       'line_items[0][price_data][unit_amount]': String(Math.round(Number(price) * 100)),
       'line_items[0][price_data][recurring][interval]': 'month',
       'line_items[0][quantity]': '1'
     });
     const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${STRIPE_SECRET_KEY}`,
-        'Content-Type': 'application/x-www-form-urlencoded'
-      },
+      headers: { 'Authorization': `Bearer ${STRIPE_SECRET_KEY}`, 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params.toString()
     });
     const session = await stripeRes.json();
@@ -124,32 +159,24 @@ app.post('/api/checkout', async (req, res) => {
 
 app.post('/api/outreach', async (req, res) => {
   const { toEmail, companyName } = req.body;
-  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
-    return res.status(400).json({ error: 'Configure SMTP_USER and SMTP_PASS in Render to send real emails.' });
-  }
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) return res.status(400).json({ error: 'Configure SMTP_USER and SMTP_PASS in Render.' });
   try {
-    const emailBody = await askAI(`Write a short, polite 3-sentence outreach email to ${companyName} offering AI customer support automation.`);
+    const emailBody = await askAI(`Write a short, warm 3-sentence email to ${companyName} offering a free 14-day trial of our 24/7 after-hours clinic receptionist.`);
     const transporter = nodemailer.createTransport({
       host: process.env.SMTP_HOST || 'smtp.gmail.com',
       port: Number(process.env.SMTP_PORT || 587),
       secure: false,
       auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
     });
-    await transporter.sendMail({ from: process.env.SMTP_USER, to: toEmail, subject: `Automation idea for ${companyName}`, text: emailBody });
+    await transporter.sendMail({ from: process.env.SMTP_USER, to: toEmail, subject: `After-hours patient coverage for ${companyName}`, text: emailBody });
     res.json({ status: 'sent', toEmail, preview: emailBody });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/webhook/payment', (req, res) => {
-  const amount = Number(req.body?.amount || 499);
-  state.mrr += amount;
-  res.json({ received: true, updatedMrr: state.mrr });
-});
-
 app.get('/api/status', (req, res) => {
-  res.json({ status: 'ok', aiConfigured: Boolean(OPENAI_API_KEY || GEMINI_API_KEY), stripeConfigured: Boolean(STRIPE_SECRET_KEY), agents: state.agents, leadsCount: state.leads.length, mrr: state.mrr });
+  res.json({ status: 'ok', aiConfigured: Boolean(OPENAI_API_KEY || GEMINI_API_KEY), stripeConfigured: Boolean(STRIPE_SECRET_KEY), widgetReady: true, agents: state.agents, leadsCount: state.leads.length, leads: state.leads.slice(0, 20), mrr: state.mrr });
 });
 
-app.listen(PORT, () => console.log(`Aetheris AI running on port ${PORT}`));
+app.listen(PORT, () => console.log(`Aetheris running on port ${PORT}`));
