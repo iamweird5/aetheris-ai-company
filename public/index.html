@@ -171,7 +171,7 @@
 
         <p class="text-[11px] text-[#6B7A75]">Demo notice: Please don't enter real health information. For severe swelling or trouble breathing/swallowing, call 911.</p>
         <form id="public-chat-form" class="flex gap-2">
-          <input id="public-chat-input" type="text" placeholder="Type a patient question (e.g. 'How much is a checkup?')..." class="flex-1 bg-[#FAF9F6] border border-[#D8D4CA] rounded-xl px-4 py-2.5 text-sm text-[#16221F] placeholder-[#8A9691] focus:outline-none focus:border-[#1E5F4B]" />
+          <input id="public-chat-input" type="text" maxlength="1000" placeholder="Type a patient question (e.g. 'How much is a checkup?')..." class="flex-1 bg-[#FAF9F6] border border-[#D8D4CA] rounded-xl px-4 py-2.5 text-sm text-[#16221F] placeholder-[#8A9691] focus:outline-none focus:border-[#1E5F4B]" />
           <button type="submit" class="px-5 py-2.5 rounded-xl bg-[#1E5F4B] hover:bg-[#174A3B] text-white font-semibold text-sm transition">Send</button>
         </form>
       </div>
@@ -306,19 +306,31 @@
 
       // Live Chat (with multi-turn sessionId)
       const chatSessionId = 'web-' + Math.random().toString(36).slice(2, 11);
+      function appendChatBubble(box, text, isUser) {
+        const row = document.createElement('div');
+        row.className = isUser ? 'flex justify-end' : 'flex justify-start';
+        const bubble = document.createElement('div');
+        bubble.className = isUser
+          ? 'bg-[#1E5F4B] text-white rounded-2xl rounded-tr-none px-4 py-2.5 max-w-xl whitespace-pre-wrap'
+          : 'bg-[#F2EFE9] text-[#16221F] rounded-2xl rounded-tl-none px-4 py-2.5 max-w-xl whitespace-pre-wrap';
+        bubble.textContent = text;
+        row.appendChild(bubble);
+        box.appendChild(row);
+        box.scrollTop = box.scrollHeight;
+      }
+
       async function sendChat(text) {
         if (!text.trim()) return;
+        const clean = text.trim().slice(0, 1000);
         const box = document.getElementById('chat-messages');
-        box.innerHTML += `<div class="flex justify-end"><div class="bg-[#1E5F4B] text-white rounded-2xl rounded-tr-none px-4 py-2.5 max-w-xl">${text.replace(/</g, '&lt;')}</div></div>`;
-        box.scrollTop = box.scrollHeight;
+        appendChatBubble(box, clean, true);
         let reply = '';
         try {
-          const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, sessionId: chatSessionId }) });
+          const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: clean, sessionId: chatSessionId }) });
           if (res.ok) { const data = await res.json(); reply = data.reply; }
         } catch (_) {}
-        if (!reply) reply = fallbackReply(text);
-        box.innerHTML += `<div class="flex justify-start"><div class="bg-[#F2EFE9] text-[#16221F] rounded-2xl rounded-tl-none px-4 py-2.5 max-w-xl">${reply}</div></div>`;
-        box.scrollTop = box.scrollHeight;
+        if (!reply) reply = fallbackReply(clean);
+        appendChatBubble(box, reply, false);
       }
 
       document.getElementById('public-chat-form').addEventListener('submit', e => {
