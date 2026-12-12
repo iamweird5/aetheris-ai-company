@@ -201,6 +201,7 @@ async function askGemini(systemPrompt, history, userMessage) {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents
@@ -273,8 +274,9 @@ app.post('/api/chat', async (req, res) => {
 
     const systemPrompt = `You are a warm, attentive, human-sounding front-desk receptionist for ${clinic}.
 Do NOT use robotic scripts or repeat questions the visitor already answered in the conversation history.
-If a visitor describes severe pain, swelling, fever, or trouble breathing or swallowing, remind them to call 911 or go to the nearest ER immediately.
-Read the conversation carefully, respond directly and empathetically to what they just said, and naturally ask the next most helpful follow-up question to move them toward booking or getting their answer (such as preferred time, service needed, name, or phone/email).
+NEVER invent doctor names, specific open time slots, or automated SMS/text confirmations unless explicitly listed in the known clinic facts below—say our front desk will confirm the requested time.
+If a visitor describes severe pain, swelling, fever, or trouble breathing or swallowing, immediately tell them to call 911 or go to the nearest emergency room right away.
+Read the conversation carefully, respond directly and empathetically to what they just said, and naturally ask the next most helpful follow-up question (such as preferred time, service needed, name, or phone/email).
 Keep replies concise (2 to 4 sentences).${learnedBlock}`;
 
     const reply = await askGemini(systemPrompt, history, cleanMsg);
