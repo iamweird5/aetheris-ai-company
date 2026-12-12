@@ -108,7 +108,7 @@ async function askAI(prompt, clinicName) {
     : `You are Aria-01, a warm, concise clinic reception assistant for Aetheris (serving dental, medical, and wellness clinics at $299/mo and $599/mo).`;
 
   if (GEMINI_API_KEY) {
-    for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+    for (const model of ['gemini-3.8-flash', 'gemini-2.5-flash']) {
       try {
         const txt = await callGemini(model, sys, prompt);
         state.lastAiError = null;
