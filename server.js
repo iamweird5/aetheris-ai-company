@@ -17,15 +17,31 @@ const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 
 const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
 if (pool) {
-  pool.query(`CREATE TABLE IF NOT EXISTS leads (
-    id SERIAL PRIMARY KEY,
-    clinic TEXT,
-    email TEXT,
-    inquiry TEXT,
-    reply TEXT,
-    stage TEXT DEFAULT 'Replied',
-    created_at TIMESTAMPTZ DEFAULT NOW()
-  )`).catch(err => console.error('DB init error:', err.message));
+  pool.query(`
+    CREATE TABLE IF NOT EXISTS leads (
+      id SERIAL PRIMARY KEY,
+      clinic TEXT,
+      email TEXT,
+      inquiry TEXT,
+      reply TEXT,
+      stage TEXT DEFAULT 'Replied',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS chat_history (
+      id SERIAL PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      clinic TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS clinic_knowledge (
+      id SERIAL PRIMARY KEY,
+      clinic TEXT NOT NULL,
+      fact TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `).catch(err => console.error('DB init error:', err.message));
 }
 
 const state = {
@@ -35,6 +51,8 @@ const state = {
   mrr: 5196,
   lastAiError: null,
   lastAiProvider: null,
+  memorySessions: {},
+  memoryKnowledge: {},
   agents: [
     { id: 1, name: 'Aria-01', role: 'Support & Sales Concierge', status: 'Working', tasksDone: 42 },
     { id: 2, name: 'Vex-Outreach-02', role: 'Lead Prospector', status: 'Working', tasksDone: 68 },
@@ -54,14 +72,53 @@ function checkAutoScale() {
   }
 }
 
+async function getSessionHistory(sessionId) {
+  if (!sessionId) return [];
+  if (pool) {
+    try {
+      const r = await pool.query('SELECT role, content FROM chat_history WHERE session_id = $1 ORDER BY id DESC LIMIT 12', [sessionId]);
+      return r.rows.reverse();
+    } catch (_) {}
+  }
+  return (state.memorySessions[sessionId] || []).slice(-12);
+}
+
+async function appendSessionMessage(sessionId, clinic, role, content) {
+  if (!sessionId) return;
+  if (!state.memorySessions[sessionId]) state.memorySessions[sessionId] = [];
+  state.memorySessions[sessionId].push({ role, content });
+  if (pool) {
+    try {
+      await pool.query('INSERT INTO chat_history (session_id, clinic, role, content) VALUES ($1, $2, $3, $4)', [sessionId, clinic, role, content]);
+    } catch (_) {}
+  }
+}
+
+async function getClinicKnowledge(clinic) {
+  if (pool) {
+    try {
+      const r = await pool.query('SELECT fact FROM clinic_knowledge WHERE clinic = $1 ORDER BY id DESC LIMIT 20', [clinic]);
+      return r.rows.map(x => x.fact);
+    } catch (_) {}
+  }
+  return state.memoryKnowledge[clinic] || [];
+}
+
+async function addClinicKnowledge(clinic, fact) {
+  if (!state.memoryKnowledge[clinic]) state.memoryKnowledge[clinic] = [];
+  state.memoryKnowledge[clinic].unshift(fact);
+  if (pool) {
+    try {
+      await pool.query('INSERT INTO clinic_knowledge (clinic, fact) VALUES ($1, $2)', [clinic, fact]);
+    } catch (_) {}
+  }
+}
+
 async function saveLead(lead) {
   state.leads.unshift(lead);
   if (!pool) return;
   try {
-    await pool.query(
-      'INSERT INTO leads (clinic, email, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5)',
-      [lead.clinic, lead.email, lead.inquiry, lead.reply, lead.stage]
-    );
+    await pool.query('INSERT INTO leads (clinic, email, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5)', [lead.clinic, lead.email, lead.inquiry, lead.reply, lead.stage]);
   } catch (err) {
     console.error('DB save error:', err.message);
   }
@@ -76,24 +133,16 @@ async function notifyOwner(subject, text) {
       secure: false,
       auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
     });
-    await transporter.sendMail({
-      from: process.env.SMTP_USER,
-      to: process.env.NOTIFY_EMAIL || process.env.SMTP_USER,
-      subject,
-      text
-    });
+    await transporter.sendMail({ from: process.env.SMTP_USER, to: process.env.NOTIFY_EMAIL || process.env.SMTP_USER, subject, text });
   } catch (_) {}
 }
 
-async function callGemini(model, sys, prompt) {
+async function callGemini(model, sys, contents) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: sys }] },
-      contents: [{ role: 'user', parts: [{ text: prompt }] }]
-    })
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.message || `Gemini HTTP ${res.status}`);
@@ -102,15 +151,20 @@ async function callGemini(model, sys, prompt) {
   return text;
 }
 
-async function askAI(prompt, clinicName) {
-  const sys = clinicName
-    ? `You are the warm, helpful 24/7 receptionist for ${clinicName}. Answer patient questions concisely, express empathy for pain or urgent needs, and invite them to leave their name and phone number or preferred time slot.`
-    : `You are Aria-01, a warm, concise clinic reception assistant for Aetheris (serving dental, medical, and wellness clinics at $299/mo and $599/mo).`;
+async function askAI(prompt, clinicName, history = [], learnedFacts = []) {
+  const clinic = clinicName || 'Aetheris';
+  const knowledgeBlock = learnedFacts.length ? `\n\nLearned facts about ${clinic}:\n- ${learnedFacts.join('\n- ')}` : '';
+  const sys = `You are an adaptive, emotionally intelligent 24/7 receptionist for ${clinic}. Do not use canned scripts. Read the full conversation, notice what details you still need (such as the visitor's name, best phone/email, urgency, insurance/service needs, or preferred time), and naturally ask the next most helpful follow-up question—only 1 or 2 questions at a time. Never invent live calendar availability you don't have; let them know the team will confirm the exact slot.${knowledgeBlock}`;
+
+  const geminiContents = [
+    ...history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
+    { role: 'user', parts: [{ text: prompt }] }
+  ];
 
   if (GEMINI_API_KEY) {
     for (const model of ['gemini-3.8-flash', 'gemini-2.5-flash']) {
       try {
-        const txt = await callGemini(model, sys, prompt);
+        const txt = await callGemini(model, sys, geminiContents);
         state.lastAiError = null;
         state.lastAiProvider = model;
         return txt;
@@ -122,10 +176,11 @@ async function askAI(prompt, clinicName) {
 
   if (OPENAI_API_KEY) {
     try {
+      const msgs = [{ role: 'system', content: sys }, ...history.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })), { role: 'user', content: prompt }];
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${OPENAI_API_KEY}` },
-        body: JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'system', content: sys }, { role: 'user', content: prompt }] })
+        body: JSON.stringify({ model: 'gpt-4o-mini', messages: msgs })
       });
       const data = await res.json();
       if (res.ok && data?.choices?.[0]?.message?.content) {
@@ -150,6 +205,7 @@ app.get('/widget.js', (req, res) => {
     var clinic=(s&&s.getAttribute('data-clinic'))||'Our Clinic';
     var color=(s&&s.getAttribute('data-color'))||'#1E5F4B';
     var base=(s&&s.src)?new URL(s.src).origin:'https://aetheris-ai-company.onrender.com';
+    var sid='ae_'+Math.random().toString(36).slice(2);
     var btn=document.createElement('button');
     btn.textContent='Chat with '+clinic;
     btn.style.cssText='position:fixed;bottom:20px;right:20px;z-index:99999;background:'+color+';color:#fff;border:none;border-radius:999px;padding:12px 18px;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.2)';
@@ -164,21 +220,35 @@ app.get('/widget.js', (req, res) => {
       var log=box.querySelector('#ae-log');
       log.innerHTML+='<div style="text-align:right;margin-bottom:8px"><span style="display:inline-block;background:'+color+';color:#fff;padding:8px 12px;border-radius:12px">'+m.replace(/</g,'&lt;')+'</span></div>';
       var r='Thanks! Please leave your name and phone number and our team will confirm.';
-      try{var res=await fetch(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,clinicName:clinic})});if(res.ok){var d=await res.json();if(d.reply)r=d.reply;}}catch(_){}
+      try{var res=await fetch(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,clinicName:clinic,sessionId:sid})});if(res.ok){var d=await res.json();if(d.reply)r=d.reply;}}catch(_){}
       log.innerHTML+='<div style="margin-bottom:8px"><span style="display:inline-block;background:#f2efe9;color:#16221f;padding:8px 12px;border-radius:12px">'+r+'</span></div>';
       log.scrollTop=log.scrollHeight;
     };
   })();`);
 });
 
+app.post('/api/learn', async (req, res) => {
+  const { clinicName = 'Aetheris', fact } = req.body || {};
+  if (!fact) return res.status(400).json({ error: 'fact is required' });
+  await addClinicKnowledge(clinicName, fact);
+  res.json({ learned: true, clinicName, fact });
+});
+
 app.post('/api/chat', async (req, res) => {
   try {
-    const { message, customerEmail, clinicName } = req.body;
+    const { message, customerEmail, clinicName, sessionId } = req.body;
+    const clinic = clinicName || 'Aetheris';
     state.pendingQueue += 1;
     checkAutoScale();
-    const reply = await askAI(message, clinicName);
+    const [history, learnedFacts] = await Promise.all([
+      getSessionHistory(sessionId),
+      getClinicKnowledge(clinic)
+    ]);
+    const reply = await askAI(message, clinic, history, learnedFacts);
+    await appendSessionMessage(sessionId, clinic, 'user', message);
+    await appendSessionMessage(sessionId, clinic, 'assistant', reply);
     await saveLead({
-      clinic: clinicName || 'Aetheris',
+      clinic,
       email: customerEmail || 'web-visitor',
       inquiry: message,
       reply,
