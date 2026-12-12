@@ -1,8 +1,8 @@
 require('dotenv').config();
 const express = require('express');
-const path = require('path');
 const cors = require('cors');
 const nodemailer = require('nodemailer');
+const { Pool } = require('pg');
 
 const app = express();
 app.use(cors());
@@ -13,6 +13,20 @@ const PORT = process.env.PORT || 3000;
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || process.env.STRIPE_SECRET || '';
+const DATABASE_URL = process.env.DATABASE_URL || '';
+
+const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
+if (pool) {
+  pool.query(`CREATE TABLE IF NOT EXISTS leads (
+    id SERIAL PRIMARY KEY,
+    clinic TEXT,
+    email TEXT,
+    inquiry TEXT,
+    reply TEXT,
+    stage TEXT DEFAULT 'Replied',
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  )`).catch(err => console.error('DB init error:', err.message));
+}
 
 const state = {
   autoScale: true,
@@ -35,6 +49,19 @@ function checkAutoScale() {
     const role = roles[id % roles.length];
     state.agents.push({ id, name: `${role.split(' ')[0]}-Auto-${String(id).padStart(2, '0')}`, role, status: 'Working', tasksDone: 1 });
     state.pendingQueue = Math.max(0, state.pendingQueue - 3);
+  }
+}
+
+async function saveLead(lead) {
+  state.leads.unshift(lead);
+  if (!pool) return;
+  try {
+    await pool.query(
+      'INSERT INTO leads (clinic, email, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5)',
+      [lead.clinic, lead.email, lead.inquiry, lead.reply, lead.stage]
+    );
+  } catch (err) {
+    console.error('DB save error:', err.message);
   }
 }
 
@@ -82,7 +109,6 @@ async function askAI(prompt, clinicName) {
   return 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
 }
 
-// Drop-in 1-line embeddable receptionist widget for any client clinic website
 app.get('/widget.js', (req, res) => {
   res.type('application/javascript');
   res.send(`(function(){
@@ -117,7 +143,14 @@ app.post('/api/chat', async (req, res) => {
     state.pendingQueue += 1;
     checkAutoScale();
     const reply = await askAI(message, clinicName);
-    state.leads.unshift({ id: state.leads.length + 1, clinic: clinicName || 'Aetheris', email: customerEmail || 'web-visitor', inquiry: message, reply, stage: 'Replied', createdAt: new Date().toISOString() });
+    await saveLead({
+      clinic: clinicName || 'Aetheris',
+      email: customerEmail || 'web-visitor',
+      inquiry: message,
+      reply,
+      stage: String(message).startsWith('TRIAL') ? 'Trial Requested' : 'Replied',
+      createdAt: new Date().toISOString()
+    });
     state.pendingQueue = Math.max(0, state.pendingQueue - 1);
     state.agents[0].tasksDone += 1;
     if (String(message).startsWith('TRIAL')) {
@@ -175,8 +208,28 @@ app.post('/api/outreach', async (req, res) => {
   }
 });
 
-app.get('/api/status', (req, res) => {
-  res.json({ status: 'ok', aiConfigured: Boolean(OPENAI_API_KEY || GEMINI_API_KEY), stripeConfigured: Boolean(STRIPE_SECRET_KEY), widgetReady: true, agents: state.agents, leadsCount: state.leads.length, leads: state.leads.slice(0, 20), mrr: state.mrr });
+app.get('/api/status', async (req, res) => {
+  let dbLeads = state.leads.slice(0, 20);
+  let leadsCount = state.leads.length;
+  if (pool) {
+    try {
+      const r = await pool.query('SELECT id, clinic, email, inquiry, reply, stage, created_at FROM leads ORDER BY id DESC LIMIT 20');
+      const c = await pool.query('SELECT COUNT(*)::int AS count FROM leads');
+      dbLeads = r.rows;
+      leadsCount = c.rows[0]?.count ?? dbLeads.length;
+    } catch (_) {}
+  }
+  res.json({
+    status: 'ok',
+    aiConfigured: Boolean(OPENAI_API_KEY || GEMINI_API_KEY),
+    stripeConfigured: Boolean(STRIPE_SECRET_KEY),
+    dbConfigured: Boolean(pool),
+    widgetReady: true,
+    agents: state.agents,
+    leadsCount,
+    leads: dbLeads,
+    mrr: state.mrr
+  });
 });
 
 app.listen(PORT, () => console.log(`Aetheris running on port ${PORT}`));
