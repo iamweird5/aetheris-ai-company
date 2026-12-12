@@ -1,7 +1,7 @@
 {
-  "name": "aetheris-autonomous-ai-company",
+  "name": "aetheris-ai-company",
   "version": "1.0.0",
-  "description": "Self-sustaining multi-agent AI company backend + website for Render free tier",
+  "description": "After-hours AI patient & client concierge for dental, medical, and wellness clinics",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

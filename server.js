@@ -1,19 +1,26 @@
 require('dotenv').config();
 const express = require('express');
+const path = require('path');
 const cors = require('cors');
 const nodemailer = require('nodemailer');
 const { Pool } = require('pg');
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(cors());
-app.use(express.json());
-app.use(express.static(__dirname));
+app.use(express.json({ limit: '100kb' }));
+app.use(express.static(path.join(__dirname, 'public')));
 
 const PORT = process.env.PORT || 3000;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || '';
 const DATABASE_URL = process.env.DATABASE_URL || '';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+
+const PLAN_PRICES_CENTS = {
+  'Single Clinic': 29900,
+  'Growth Practice': 59900
+};
 
 const pool = DATABASE_URL
   ? new Pool({ connectionString: DATABASE_URL, ssl: { rejectUnauthorized: false } })
@@ -25,6 +32,7 @@ const state = {
   pendingQueue: 0,
   lastAiProvider: null,
   lastAiError: null,
+  rateLimits: new Map(),
   agents: [
     { id: 1, name: 'Aria-01', role: 'Support & Sales Concierge', status: 'Working', tasksDone: 0 },
     { id: 2, name: 'Vex-Outreach-02', role: 'Lead Prospector', status: 'Working', tasksDone: 0 },
@@ -35,12 +43,41 @@ const state = {
   memoryKnowledge: {}
 };
 
+function rateLimit(maxPerMinute) {
+  return (req, res, next) => {
+    const ip = req.ip || 'unknown';
+    const now = Date.now();
+    const entry = state.rateLimits.get(ip) || { count: 0, resetAt: now + 60000 };
+    if (now > entry.resetAt) {
+      entry.count = 0;
+      entry.resetAt = now + 60000;
+    }
+    entry.count += 1;
+    state.rateLimits.set(ip, entry);
+    if (entry.count > maxPerMinute) {
+      return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
+    }
+    next();
+  };
+}
+
+async function cleanupOldData() {
+  if (!pool) return;
+  try {
+    await pool.query("DELETE FROM leads WHERE created_at < NOW() - INTERVAL '30 days'");
+    await pool.query("DELETE FROM chat_history WHERE created_at < NOW() - INTERVAL '30 days'");
+  } catch (err) {
+    console.error('Retention cleanup error:', err.message);
+  }
+}
+
 async function initDb() {
   if (!pool) return;
   try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS leads (
         id SERIAL PRIMARY KEY,
+        session_id TEXT,
         clinic TEXT DEFAULT 'Aetheris',
         email TEXT DEFAULT 'web-visitor',
         visitor_name TEXT,
@@ -50,6 +87,7 @@ async function initDb() {
         stage TEXT DEFAULT 'Replied',
         created_at TIMESTAMPTZ DEFAULT NOW()
       );
+      ALTER TABLE leads ADD COLUMN IF NOT EXISTS session_id TEXT;
       ALTER TABLE leads ADD COLUMN IF NOT EXISTS visitor_name TEXT;
       ALTER TABLE leads ADD COLUMN IF NOT EXISTS visitor_phone TEXT;
       CREATE TABLE IF NOT EXISTS chat_history (
@@ -67,6 +105,8 @@ async function initDb() {
         created_at TIMESTAMPTZ DEFAULT NOW()
       );
     `);
+    await cleanupOldData();
+    setInterval(cleanupOldData, 24 * 60 * 60 * 1000);
   } catch (err) {
     console.error('DB init error:', err.message);
   }
@@ -98,25 +138,38 @@ function checkAutoScale() {
   }
 }
 
+const NON_NAME_WORDS = new Set([
+  'in', 'pain', 'hurting', 'sick', 'calling', 'asking', 'looking', 'trying',
+  'sorry', 'having', 'experiencing', 'available', 'free', 'new', 'here', 'fine', 'good'
+]);
+
 function extractContactDetails(text, providedEmail, providedName, providedPhone) {
   const phoneMatch = text.match(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/);
   const emailMatch = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-  const nameMatch = text.match(/(?:my name is|i'm|i am|this is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/i);
+  const nameMatch = text.match(/(?:my name is|this is|call me)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/i)
+    || text.match(/(?:i'm|i am)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/);
+
+  let parsedName = null;
+  if (nameMatch) {
+    const candidate = nameMatch[1].trim();
+    const firstWord = candidate.split(/\s+/)[0].toLowerCase();
+    if (!NON_NAME_WORDS.has(firstWord)) parsedName = candidate;
+  }
+
   return {
-    name: providedName || (nameMatch ? nameMatch[1].trim() : null),
+    name: providedName || parsedName,
     phone: providedPhone || (phoneMatch ? phoneMatch[0].trim() : null),
-    email: providedEmail || (emailMatch ? emailMatch[0].trim() : 'web-visitor')
+    email: providedEmail || (emailMatch ? emailMatch[0].trim() : null)
   };
 }
 
 function safeFallbackReply(message) {
   const q = message.toLowerCase();
   const urgentKeywords = ['pain', 'hurt', 'bleed', 'swell', 'breath', 'swallow', 'emergency', 'fever', 'ache'];
-  const isUrgent = urgentKeywords.some(k => q.includes(k));
-  if (isUrgent) {
-    return 'If you are experiencing severe swelling, fever, or trouble breathing or swallowing, please call 911 or go to the nearest emergency room immediately. Otherwise, please share your name and phone number and our front desk will follow up first thing.';
+  if (urgentKeywords.some(k => q.includes(k))) {
+    return 'If you are experiencing severe swelling, fever, or trouble breathing or swallowing, please call 911 or go to the nearest emergency room immediately. Otherwise, please share your name and phone number and our front desk will follow up.';
   }
-  return 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
+  return 'Thanks for reaching out! Share your name and phone number and our front desk will follow up.';
 }
 
 async function getClinicFacts(clinic) {
@@ -215,7 +268,7 @@ async function askGemini(systemPrompt, history, userMessage) {
       const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
       if (text) {
         state.lastAiProvider = model;
-        state.lastAiError = null;
+        state.lastAiError = lastErr || null;
         return text;
       }
       lastErr = `${model}: Empty response`;
@@ -249,8 +302,8 @@ async function sendOwnerAlert(subject, text) {
   }
 }
 
-// 1. Adaptive Multi-Turn Customer Chat & Contact Capture
-app.post('/api/chat', async (req, res) => {
+// 1. Adaptive Multi-Turn Customer Chat & Single-Lead-Per-Session Capture
+app.post('/api/chat', rateLimit(20), async (req, res) => {
   try {
     const { message, customerEmail, customerName, customerPhone, clinicName, sessionId } = req.body;
     if (!message || !String(message).trim()) {
@@ -274,7 +327,7 @@ app.post('/api/chat', async (req, res) => {
 
     const systemPrompt = `You are a warm, attentive, human-sounding front-desk receptionist for ${clinic}.
 Do NOT use robotic scripts or repeat questions the visitor already answered in the conversation history.
-NEVER invent doctor names, specific open time slots, or automated SMS/text confirmations unless explicitly listed in the known clinic facts below—say our front desk will confirm the requested time.
+NEVER invent doctor names, specific open time slots, clinic hours, or automated SMS/text confirmations unless explicitly listed in the known clinic facts below—say our front desk will follow up to confirm.
 If a visitor describes severe pain, swelling, fever, or trouble breathing or swallowing, immediately tell them to call 911 or go to the nearest emergency room right away.
 Read the conversation carefully, respond directly and empathetically to what they just said, and naturally ask the next most helpful follow-up question (such as preferred time, service needed, name, or phone/email).
 Keep replies concise (2 to 4 sentences).${learnedBlock}`;
@@ -285,26 +338,57 @@ Keep replies concise (2 to 4 sentences).${learnedBlock}`;
     await saveChatTurn(sessionId, clinic, 'model', reply);
 
     if (pool) {
-      await pool.query(
-        'INSERT INTO leads (clinic, email, visitor_name, visitor_phone, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-        [clinic, contact.email, contact.name, contact.phone, cleanMsg, reply, 'Replied']
-      );
+      let existing = null;
+      if (sessionId) {
+        const found = await pool.query('SELECT id FROM leads WHERE session_id = $1 LIMIT 1', [sessionId]);
+        existing = found.rows[0] || null;
+      }
+      if (existing) {
+        await pool.query(
+          `UPDATE leads SET
+            email = COALESCE($1, email),
+            visitor_name = COALESCE($2, visitor_name),
+            visitor_phone = COALESCE($3, visitor_phone),
+            inquiry = inquiry || E'\n' || $4,
+            reply = $5
+          WHERE id = $6`,
+          [contact.email, contact.name, contact.phone, cleanMsg, reply, existing.id]
+        );
+      } else {
+        await pool.query(
+          'INSERT INTO leads (session_id, clinic, email, visitor_name, visitor_phone, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+          [sessionId || null, clinic, contact.email || 'web-visitor', contact.name, contact.phone, cleanMsg, reply, 'Replied']
+        );
+      }
     } else {
-      state.leads.unshift({
-        id: state.leads.length + 1,
-        clinic,
-        email: contact.email,
-        visitor_name: contact.name,
-        visitor_phone: contact.phone,
-        inquiry: cleanMsg,
-        reply,
-        stage: 'Replied',
-        created_at: new Date().toISOString()
-      });
+      const existing = sessionId ? state.leads.find(l => l.session_id === sessionId) : null;
+      if (existing) {
+        if (contact.email) existing.email = contact.email;
+        if (contact.name) existing.visitor_name = contact.name;
+        if (contact.phone) existing.visitor_phone = contact.phone;
+        existing.inquiry += '\n' + cleanMsg;
+        existing.reply = reply;
+      } else {
+        state.leads.unshift({
+          id: state.leads.length + 1,
+          session_id: sessionId || null,
+          clinic,
+          email: contact.email || 'web-visitor',
+          visitor_name: contact.name,
+          visitor_phone: contact.phone,
+          inquiry: cleanMsg,
+          reply,
+          stage: 'Replied',
+          created_at: new Date().toISOString()
+        });
+      }
     }
 
-    if (cleanMsg.toUpperCase().startsWith('TRIAL REQUEST:')) {
-      sendOwnerAlert(`New Aetheris Trial Request: ${clinic}`, `Details: ${cleanMsg}\nEmail: ${contact.email}`);
+    if (cleanMsg.toUpperCase().startsWith('TRIAL REQUEST:') || contact.phone || contact.email) {
+      sendOwnerAlert(
+        `New Aetheris Lead: ${clinic}`,
+        `Name: ${contact.name || 'Not provided'}\nPhone: ${contact.phone || 'Not provided'}\nEmail: ${contact.email || 'Not provided'}\nMessage: ${cleanMsg}`
+      );
     }
 
     state.pendingQueue = Math.max(0, state.pendingQueue - 1);
@@ -377,21 +461,21 @@ app.get('/widget.js', (req, res) => {
 })();`);
 });
 
-// 4. Stripe Subscription Checkout
-app.post('/api/checkout', async (req, res) => {
+// 4. Stripe Subscription Checkout (Server-Enforced Pricing)
+app.post('/api/checkout', rateLimit(10), async (req, res) => {
   if (!STRIPE_SECRET_KEY) {
     return res.status(400).json({ error: 'Stripe is not configured yet.' });
   }
+  const planName = PLAN_PRICES_CENTS[req.body?.plan] ? req.body.plan : 'Single Clinic';
+  const unitAmount = PLAN_PRICES_CENTS[planName];
   try {
-    const { plan, price } = req.body;
-    const unitAmount = Math.round(Number(price || 299) * 100);
     const origin = `${req.protocol}://${req.get('host')}`;
     const params = new URLSearchParams({
       mode: 'subscription',
       success_url: `${origin}/?checkout=success`,
       cancel_url: `${origin}/?checkout=cancelled`,
       'line_items[0][price_data][currency]': 'cad',
-      'line_items[0][price_data][product_data][name]': `Aetheris — ${plan || 'Clinic Receptionist'}`,
+      'line_items[0][price_data][product_data][name]': `Aetheris — ${planName}`,
       'line_items[0][price_data][unit_amount]': String(unitAmount),
       'line_items[0][price_data][recurring][interval]': 'month',
       'line_items[0][quantity]': '1'
@@ -412,7 +496,7 @@ app.post('/api/checkout', async (req, res) => {
   }
 });
 
-// 5. Automated Email Outreach (Admin-Protected)
+// 5. Automated Email Outreach (Admin-Protected + CASL Footer)
 app.post('/api/outreach', requireAdmin, async (req, res) => {
   const { toEmail, companyName } = req.body;
   if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
@@ -424,6 +508,9 @@ app.post('/api/outreach', requireAdmin, async (req, res) => {
       [],
       `Write a short 3-sentence outreach email to ${companyName} offering a free 14-day trial of Aetheris so they stop losing evening and weekend patients to voicemail.`
     );
+    const caslFooter = `\n\n---\nSent by Aetheris (Richmond Hill, ON) • ${process.env.SMTP_USER}\nReply "STOP" or email ${process.env.SMTP_USER} to opt out of future emails.`;
+    const fullBody = emailBody + caslFooter;
+
     const transporter = nodemailer.createTransport({
       host: process.env.SMTP_HOST || 'smtp.gmail.com',
       port: Number(process.env.SMTP_PORT || 587),
@@ -434,9 +521,9 @@ app.post('/api/outreach', requireAdmin, async (req, res) => {
       from: process.env.SMTP_USER,
       to: toEmail,
       subject: `Quick after-hours patient idea for ${companyName}`,
-      text: emailBody
+      text: fullBody
     });
-    res.json({ status: 'sent', toEmail, preview: emailBody });
+    res.json({ status: 'sent', toEmail, preview: fullBody });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -465,7 +552,7 @@ app.get('/api/admin/status', requireAdmin, async (req, res) => {
       const countRes = await pool.query('SELECT COUNT(*)::int AS cnt FROM leads');
       leadsCount = countRes.rows[0]?.cnt || 0;
       const rowsRes = await pool.query(
-        'SELECT id, clinic, email, visitor_name, visitor_phone, inquiry, reply, stage, created_at FROM leads ORDER BY id DESC LIMIT 20'
+        'SELECT id, session_id, clinic, email, visitor_name, visitor_phone, inquiry, reply, stage, created_at FROM leads ORDER BY id DESC LIMIT 20'
       );
       leads = rowsRes.rows;
     } catch (_) {}
