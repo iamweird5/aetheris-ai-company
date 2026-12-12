@@ -10,10 +10,10 @@ app.use(express.json());
 app.use(express.static(__dirname));
 
 const PORT = process.env.PORT || 3000;
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
-const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || process.env.STRIPE_SECRET || '';
-const DATABASE_URL = process.env.DATABASE_URL || '';
+const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || '').trim();
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || process.env.STRIPE_SECRET || '').trim();
+const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 
 const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
 if (pool) {
@@ -33,6 +33,8 @@ const state = {
   threshold: 3,
   pendingQueue: 0,
   mrr: 5196,
+  lastAiError: null,
+  lastAiProvider: null,
   agents: [
     { id: 1, name: 'Aria-01', role: 'Support & Sales Concierge', status: 'Working', tasksDone: 42 },
     { id: 2, name: 'Vex-Outreach-02', role: 'Lead Prospector', status: 'Working', tasksDone: 68 },
@@ -83,29 +85,61 @@ async function notifyOwner(subject, text) {
   } catch (_) {}
 }
 
+async function callGemini(model, sys, prompt) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: sys }] },
+      contents: [{ role: 'user', parts: [{ text: prompt }] }]
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error?.message || `Gemini HTTP ${res.status}`);
+  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) throw new Error('Empty Gemini response');
+  return text;
+}
+
 async function askAI(prompt, clinicName) {
   const sys = clinicName
     ? `You are the warm, helpful 24/7 receptionist for ${clinicName}. Answer patient questions concisely, express empathy for pain or urgent needs, and invite them to leave their name and phone number or preferred time slot.`
     : `You are Aria-01, a warm, concise clinic reception assistant for Aetheris (serving dental, medical, and wellness clinics at $299/mo and $599/mo).`;
-  if (OPENAI_API_KEY) {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${OPENAI_API_KEY}` },
-      body: JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'system', content: sys }, { role: 'user', content: prompt }] })
-    });
-    const data = await res.json();
-    return data?.choices?.[0]?.message?.content || 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
-  }
+
   if (GEMINI_API_KEY) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ contents: [{ parts: [{ text: `${sys}\n\n${prompt}` }] }] })
-    });
-    const data = await res.json();
-    return data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
+    for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+      try {
+        const txt = await callGemini(model, sys, prompt);
+        state.lastAiError = null;
+        state.lastAiProvider = model;
+        return txt;
+      } catch (err) {
+        state.lastAiError = `${model}: ${err.message}`;
+      }
+    }
   }
+
+  if (OPENAI_API_KEY) {
+    try {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${OPENAI_API_KEY}` },
+        body: JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'system', content: sys }, { role: 'user', content: prompt }] })
+      });
+      const data = await res.json();
+      if (res.ok && data?.choices?.[0]?.message?.content) {
+        state.lastAiError = null;
+        state.lastAiProvider = 'openai';
+        return data.choices[0].message.content;
+      }
+      state.lastAiError = `openai: ${data?.error?.message || res.status}`;
+    } catch (err) {
+      state.lastAiError = `openai: ${err.message}`;
+    }
+  }
+
+  state.lastAiProvider = 'fallback';
   return 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
 }
 
@@ -156,7 +190,7 @@ app.post('/api/chat', async (req, res) => {
     if (String(message).startsWith('TRIAL')) {
       notifyOwner(`New Aetheris Trial Request: ${message}`, `Email: ${customerEmail || 'none'}\nDetails: ${message}`);
     }
-    res.json({ reply, agents: state.agents.length });
+    res.json({ reply, provider: state.lastAiProvider, agents: state.agents.length });
   } catch (err) {
     res.status(500).json({ error: 'Agent failed to respond', details: err.message });
   }
@@ -222,6 +256,9 @@ app.get('/api/status', async (req, res) => {
   res.json({
     status: 'ok',
     aiConfigured: Boolean(OPENAI_API_KEY || GEMINI_API_KEY),
+    geminiConfigured: Boolean(GEMINI_API_KEY),
+    lastAiProvider: state.lastAiProvider,
+    lastAiError: state.lastAiError,
     stripeConfigured: Boolean(STRIPE_SECRET_KEY),
     dbConfigured: Boolean(pool),
     widgetReady: true,
