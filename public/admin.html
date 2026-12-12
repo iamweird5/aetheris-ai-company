@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aetheris Admin</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+</head>
+<body class="bg-[#FAF9F6] text-[#16221F] min-h-screen p-6 font-sans">
+  <div class="max-w-3xl mx-auto space-y-6">
+    <div class="flex items-center justify-between border-b border-[#E6E3DC] pb-4">
+      <h1 class="text-2xl font-bold">Aetheris Owner Console</h1>
+      <a href="/" class="text-sm underline text-[#1E5F4B]">Public Site</a>
+    </div>
+    <div class="bg-white border border-[#E6E3DC] rounded-xl p-4 flex gap-2">
+      <input id="admin-key" type="password" placeholder="Enter ADMIN_PASSWORD" class="flex-1 border border-[#D8D4CA] rounded-lg px-3 py-2 text-sm" />
+      <button id="btn-unlock" class="px-4 py-2 rounded-lg bg-[#1E5F4B] text-white text-sm font-semibold">Unlock</button>
+    </div>
+    <div id="admin-content" class="hidden space-y-6">
+      <div class="grid grid-cols-3 gap-3">
+        <div class="bg-white border border-[#E6E3DC] rounded-xl p-4"><div class="text-xs text-[#5C6B66]">AI Provider</div><div id="st-ai" class="font-bold mt-1">-</div></div>
+        <div class="bg-white border border-[#E6E3DC] rounded-xl p-4"><div class="text-xs text-[#5C6B66]">Stripe</div><div id="st-stripe" class="font-bold mt-1">-</div></div>
+        <div class="bg-white border border-[#E6E3DC] rounded-xl p-4"><div class="text-xs text-[#5C6B66]">Captured Leads</div><div id="st-leads" class="font-bold mt-1">0</div></div>
+      </div>
+      <div class="bg-white border border-[#E6E3DC] rounded-xl p-4 space-y-3">
+        <h2 class="font-semibold text-sm">Teach Clinic Fact (/api/learn)</h2>
+        <form id="learn-form" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input id="learn-clinic" placeholder="Clinic Name" required class="border border-[#D8D4CA] rounded-lg px-3 py-2 text-sm" />
+          <input id="learn-fact" placeholder="Rule or hours to learn" required class="sm:col-span-2 border border-[#D8D4CA] rounded-lg px-3 py-2 text-sm" />
+          <button class="sm:col-span-3 py-2 rounded-lg bg-[#1E5F4B] text-white text-sm font-semibold">Save Fact</button>
+        </form>
+        <div id="learn-msg" class="text-xs text-[#1E5F4B]"></div>
+      </div>
+      <div class="bg-white border border-[#E6E3DC] rounded-xl p-4 space-y-2">
+        <h2 class="font-semibold text-sm">Recent Leads</h2>
+        <div id="leads-list" class="space-y-2 text-xs"></div>
+      </div>
+    </div>
+  </div>
+  <script>
+    let key = sessionStorage.getItem('aeth_key') || '';
+    async function load() {
+      const r = await fetch('/api/admin/status', { headers: { 'x-admin-key': key } });
+      if (!r.ok) { alert('Invalid ADMIN_PASSWORD'); return; }
+      const d = await r.json();
+      sessionStorage.setItem('aeth_key', key);
+      document.getElementById('admin-content').classList.remove('hidden');
+      document.getElementById('st-ai').textContent = d.lastAiProvider || (d.aiConfigured ? 'Ready' : 'Off');
+      document.getElementById('st-stripe').textContent = d.stripeConfigured ? 'Live' : 'Off';
+      document.getElementById('st-leads').textContent = d.leadsCount || 0;
+      const list = document.getElementById('leads-list');
+      list.innerHTML = '';
+      (d.leads || []).forEach(l => {
+        const card = document.createElement('div');
+        card.className = 'p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E6E3DC]';
+        const head = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = l.clinic || 'Aetheris';
+        head.appendChild(strong);
+        head.appendChild(document.createTextNode(
+          ` • ${l.visitor_name || 'Visitor'}${l.visitor_phone ? ' (' + l.visitor_phone + ')' : ''} • ${l.email || 'web-visitor'}`
+        ));
+        const body = document.createElement('div');
+        body.className = 'text-[#4A5853] mt-1';
+        body.textContent = 'Q: ' + (l.inquiry || '');
+        card.appendChild(head);
+        card.appendChild(body);
+        list.appendChild(card);
+      });
+    }
+    document.getElementById('btn-unlock').onclick = () => { key = document.getElementById('admin-key').value; load(); };
+    if (key) { document.getElementById('admin-key').value = key; load(); }
+    document.getElementById('learn-form').onsubmit = async e => {
+      e.preventDefault();
+      const r = await fetch('/api/learn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-admin-key': key },
+        body: JSON.stringify({ clinicName: document.getElementById('learn-clinic').value, fact: document.getElementById('learn-fact').value })
+      });
+      const d = await r.json();
+      document.getElementById('learn-msg').textContent = r.ok ? 'Saved: ' + d.fact : (d.error || 'Error');
+    };
+  </script>
+</body>
+</html>
