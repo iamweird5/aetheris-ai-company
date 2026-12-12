@@ -10,121 +10,225 @@ app.use(express.json());
 app.use(express.static(__dirname));
 
 const PORT = process.env.PORT || 3000;
-const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || '').trim();
-const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
-const STRIPE_SECRET_KEY = (process.env.STRIPE_SECRET_KEY || process.env.STRIPE_SECRET || '').trim();
-const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || '';
+const DATABASE_URL = process.env.DATABASE_URL || '';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 
-const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
-if (pool) {
-  pool.query(`
-    CREATE TABLE IF NOT EXISTS leads (
-      id SERIAL PRIMARY KEY,
-      clinic TEXT,
-      email TEXT,
-      inquiry TEXT,
-      reply TEXT,
-      stage TEXT DEFAULT 'Replied',
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS chat_history (
-      id SERIAL PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      clinic TEXT NOT NULL,
-      role TEXT NOT NULL,
-      content TEXT NOT NULL,
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS clinic_knowledge (
-      id SERIAL PRIMARY KEY,
-      clinic TEXT NOT NULL,
-      fact TEXT NOT NULL,
-      created_at TIMESTAMPTZ DEFAULT NOW()
-    );
-  `).catch(err => console.error('DB init error:', err.message));
-}
+const pool = DATABASE_URL
+  ? new Pool({ connectionString: DATABASE_URL, ssl: { rejectUnauthorized: false } })
+  : null;
 
 const state = {
   autoScale: true,
   threshold: 3,
   pendingQueue: 0,
-  mrr: 5196,
-  lastAiError: null,
   lastAiProvider: null,
-  memorySessions: {},
-  memoryKnowledge: {},
+  lastAiError: null,
   agents: [
-    { id: 1, name: 'Aria-01', role: 'Support & Sales Concierge', status: 'Working', tasksDone: 42 },
-    { id: 2, name: 'Vex-Outreach-02', role: 'Lead Prospector', status: 'Working', tasksDone: 68 },
-    { id: 3, name: 'Kael-Closer-03', role: 'Sales Closer', status: 'Working', tasksDone: 19 }
+    { id: 1, name: 'Aria-01', role: 'Support & Sales Concierge', status: 'Working', tasksDone: 0 },
+    { id: 2, name: 'Vex-Outreach-02', role: 'Lead Prospector', status: 'Working', tasksDone: 0 },
+    { id: 3, name: 'Kael-Closer-03', role: 'Sales Closer', status: 'Working', tasksDone: 0 }
   ],
-  leads: []
+  leads: [],
+  memoryChats: {},
+  memoryKnowledge: {}
 };
+
+async function initDb() {
+  if (!pool) return;
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS leads (
+        id SERIAL PRIMARY KEY,
+        clinic TEXT DEFAULT 'Aetheris',
+        email TEXT DEFAULT 'web-visitor',
+        visitor_name TEXT,
+        visitor_phone TEXT,
+        inquiry TEXT NOT NULL,
+        reply TEXT NOT NULL,
+        stage TEXT DEFAULT 'Replied',
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      ALTER TABLE leads ADD COLUMN IF NOT EXISTS visitor_name TEXT;
+      ALTER TABLE leads ADD COLUMN IF NOT EXISTS visitor_phone TEXT;
+      CREATE TABLE IF NOT EXISTS chat_history (
+        id SERIAL PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        clinic TEXT NOT NULL,
+        role TEXT NOT NULL,
+        message TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS clinic_knowledge (
+        id SERIAL PRIMARY KEY,
+        clinic TEXT NOT NULL,
+        fact TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+  } catch (err) {
+    console.error('DB init error:', err.message);
+  }
+}
+initDb();
+
+function requireAdmin(req, res, next) {
+  const token = req.headers['x-admin-key'] || '';
+  if (!ADMIN_PASSWORD || token !== ADMIN_PASSWORD) {
+    return res.status(401).json({ error: 'Unauthorized. Set ADMIN_PASSWORD in Render and provide x-admin-key.' });
+  }
+  next();
+}
 
 function checkAutoScale() {
   const load = state.pendingQueue / Math.max(1, state.agents.length);
-  if (state.autoScale && load > state.threshold && state.agents.length < 16) {
+  if (state.autoScale && load > state.threshold && state.agents.length < 12) {
     const id = state.agents.length + 1;
     const roles = ['Sales Closer', 'Support Specialist', 'Lead Prospector'];
     const role = roles[id % roles.length];
-    state.agents.push({ id, name: `${role.split(' ')[0]}-Auto-${String(id).padStart(2, '0')}`, role, status: 'Working', tasksDone: 1 });
+    state.agents.push({
+      id,
+      name: `${role.split(' ')[0]}-Auto-${String(id).padStart(2, '0')}`,
+      role,
+      status: 'Working',
+      tasksDone: 0
+    });
     state.pendingQueue = Math.max(0, state.pendingQueue - 3);
   }
 }
 
-async function getSessionHistory(sessionId) {
+function extractContactDetails(text, providedEmail, providedName, providedPhone) {
+  const phoneMatch = text.match(/(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/);
+  const emailMatch = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  const nameMatch = text.match(/(?:my name is|i'm|i am|this is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/i);
+  return {
+    name: providedName || (nameMatch ? nameMatch[1].trim() : null),
+    phone: providedPhone || (phoneMatch ? phoneMatch[0].trim() : null),
+    email: providedEmail || (emailMatch ? emailMatch[0].trim() : 'web-visitor')
+  };
+}
+
+function safeFallbackReply(message) {
+  const q = message.toLowerCase();
+  const urgentKeywords = ['pain', 'hurt', 'bleed', 'swell', 'breath', 'swallow', 'emergency', 'fever', 'ache'];
+  const isUrgent = urgentKeywords.some(k => q.includes(k));
+  if (isUrgent) {
+    return 'If you are experiencing severe swelling, fever, or trouble breathing or swallowing, please call 911 or go to the nearest emergency room immediately. Otherwise, please share your name and phone number and our front desk will follow up first thing.';
+  }
+  return 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
+}
+
+async function getClinicFacts(clinic) {
+  if (pool) {
+    try {
+      const res = await pool.query(
+        'SELECT fact FROM clinic_knowledge WHERE LOWER(clinic) = LOWER($1) ORDER BY id ASC',
+        [clinic]
+      );
+      return res.rows.map(r => r.fact);
+    } catch (_) {}
+  }
+  return state.memoryKnowledge[clinic.toLowerCase()] || [];
+}
+
+async function getChatHistory(sessionId, clinic) {
   if (!sessionId) return [];
   if (pool) {
     try {
-      const r = await pool.query('SELECT role, content FROM chat_history WHERE session_id = $1 ORDER BY id DESC LIMIT 12', [sessionId]);
-      return r.rows.reverse();
+      const res = await pool.query(
+        'SELECT role, message FROM chat_history WHERE session_id = $1 AND LOWER(clinic) = LOWER($2) ORDER BY id DESC LIMIT 12',
+        [sessionId, clinic]
+      );
+      return res.rows.reverse();
     } catch (_) {}
   }
-  return (state.memorySessions[sessionId] || []).slice(-12);
+  return (state.memoryChats[`${clinic}:${sessionId}`] || []).slice(-12);
 }
 
-async function appendSessionMessage(sessionId, clinic, role, content) {
+async function saveChatTurn(sessionId, clinic, role, message) {
   if (!sessionId) return;
-  if (!state.memorySessions[sessionId]) state.memorySessions[sessionId] = [];
-  state.memorySessions[sessionId].push({ role, content });
   if (pool) {
     try {
-      await pool.query('INSERT INTO chat_history (session_id, clinic, role, content) VALUES ($1, $2, $3, $4)', [sessionId, clinic, role, content]);
+      await pool.query(
+        'INSERT INTO chat_history (session_id, clinic, role, message) VALUES ($1, $2, $3, $4)',
+        [sessionId, clinic, role, message]
+      );
+      return;
     } catch (_) {}
   }
+  const key = `${clinic}:${sessionId}`;
+  state.memoryChats[key] = state.memoryChats[key] || [];
+  state.memoryChats[key].push({ role, message });
 }
 
-async function getClinicKnowledge(clinic) {
-  if (pool) {
+function buildGeminiContents(history, currentMessage) {
+  const raw = [
+    ...history.map(h => ({
+      role: h.role === 'model' || h.role === 'assistant' ? 'model' : 'user',
+      text: h.message
+    })),
+    { role: 'user', text: currentMessage }
+  ];
+
+  const normalized = [];
+  for (const item of raw) {
+    if (normalized.length === 0 && item.role !== 'user') continue;
+    const prev = normalized[normalized.length - 1];
+    if (prev && prev.role === item.role) {
+      prev.parts[0].text += '\n' + item.text;
+    } else {
+      normalized.push({ role: item.role, parts: [{ text: item.text }] });
+    }
+  }
+  return normalized;
+}
+
+async function askGemini(systemPrompt, history, userMessage) {
+  if (!GEMINI_API_KEY) {
+    state.lastAiProvider = 'fallback';
+    state.lastAiError = 'GEMINI_API_KEY is not set';
+    return safeFallbackReply(userMessage);
+  }
+
+  const models = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+  const contents = buildGeminiContents(history, userMessage);
+  let lastErr = '';
+
+  for (const model of models) {
     try {
-      const r = await pool.query('SELECT fact FROM clinic_knowledge WHERE clinic = $1 ORDER BY id DESC LIMIT 20', [clinic]);
-      return r.rows.map(x => x.fact);
-    } catch (_) {}
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          system_instruction: { parts: [{ text: systemPrompt }] },
+          contents
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        lastErr = `${model}: ${data?.error?.message || res.statusText}`;
+        continue;
+      }
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) {
+        state.lastAiProvider = model;
+        state.lastAiError = null;
+        return text;
+      }
+      lastErr = `${model}: Empty response`;
+    } catch (err) {
+      lastErr = `${model}: ${err.message}`;
+    }
   }
-  return state.memoryKnowledge[clinic] || [];
+
+  state.lastAiProvider = 'fallback';
+  state.lastAiError = lastErr || 'All Gemini models failed';
+  return safeFallbackReply(userMessage);
 }
 
-async function addClinicKnowledge(clinic, fact) {
-  if (!state.memoryKnowledge[clinic]) state.memoryKnowledge[clinic] = [];
-  state.memoryKnowledge[clinic].unshift(fact);
-  if (pool) {
-    try {
-      await pool.query('INSERT INTO clinic_knowledge (clinic, fact) VALUES ($1, $2)', [clinic, fact]);
-    } catch (_) {}
-  }
-}
-
-async function saveLead(lead) {
-  state.leads.unshift(lead);
-  if (!pool) return;
-  try {
-    await pool.query('INSERT INTO leads (clinic, email, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5)', [lead.clinic, lead.email, lead.inquiry, lead.reply, lead.stage]);
-  } catch (err) {
-    console.error('DB save error:', err.message);
-  }
-}
-
-async function notifyOwner(subject, text) {
+async function sendOwnerAlert(subject, text) {
   if (!process.env.SMTP_USER || !process.env.SMTP_PASS) return;
   try {
     const transporter = nodemailer.createTransport({
@@ -133,210 +237,250 @@ async function notifyOwner(subject, text) {
       secure: false,
       auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
     });
-    await transporter.sendMail({ from: process.env.SMTP_USER, to: process.env.NOTIFY_EMAIL || process.env.SMTP_USER, subject, text });
-  } catch (_) {}
-}
-
-async function callGemini(model, sys, contents) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents })
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `Gemini HTTP ${res.status}`);
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Empty Gemini response');
-  return text;
-}
-
-async function askAI(prompt, clinicName, history = [], learnedFacts = []) {
-  const clinic = clinicName || 'Aetheris';
-  const knowledgeBlock = learnedFacts.length ? `\n\nLearned facts about ${clinic}:\n- ${learnedFacts.join('\n- ')}` : '';
-  const sys = `You are an adaptive, emotionally intelligent 24/7 receptionist for ${clinic}. Do not use canned scripts. Read the full conversation, notice what details you still need (such as the visitor's name, best phone/email, urgency, insurance/service needs, or preferred time), and naturally ask the next most helpful follow-up question—only 1 or 2 questions at a time. Never invent live calendar availability you don't have; let them know the team will confirm the exact slot.${knowledgeBlock}`;
-
-  const geminiContents = [
-    ...history.map(m => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
-    { role: 'user', parts: [{ text: prompt }] }
-  ];
-
-  if (GEMINI_API_KEY) {
-    for (const model of ['gemini-3.8-flash', 'gemini-2.5-flash']) {
-      try {
-        const txt = await callGemini(model, sys, geminiContents);
-        state.lastAiError = null;
-        state.lastAiProvider = model;
-        return txt;
-      } catch (err) {
-        state.lastAiError = `${model}: ${err.message}`;
-      }
-    }
+    await transporter.sendMail({
+      from: process.env.SMTP_USER,
+      to: process.env.NOTIFY_EMAIL || process.env.SMTP_USER,
+      subject,
+      text
+    });
+  } catch (err) {
+    console.error('Alert email error:', err.message);
   }
-
-  if (OPENAI_API_KEY) {
-    try {
-      const msgs = [{ role: 'system', content: sys }, ...history.map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })), { role: 'user', content: prompt }];
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${OPENAI_API_KEY}` },
-        body: JSON.stringify({ model: 'gpt-4o-mini', messages: msgs })
-      });
-      const data = await res.json();
-      if (res.ok && data?.choices?.[0]?.message?.content) {
-        state.lastAiError = null;
-        state.lastAiProvider = 'openai';
-        return data.choices[0].message.content;
-      }
-      state.lastAiError = `openai: ${data?.error?.message || res.status}`;
-    } catch (err) {
-      state.lastAiError = `openai: ${err.message}`;
-    }
-  }
-
-  state.lastAiProvider = 'fallback';
-  return 'Thanks for reaching out! Share your name and phone number and our front desk will follow up first thing.';
 }
 
-app.get('/widget.js', (req, res) => {
-  res.type('application/javascript');
-  res.send(`(function(){
-    var s=document.currentScript;
-    var clinic=(s&&s.getAttribute('data-clinic'))||'Our Clinic';
-    var color=(s&&s.getAttribute('data-color'))||'#1E5F4B';
-    var base=(s&&s.src)?new URL(s.src).origin:'https://aetheris-ai-company.onrender.com';
-    var sid='ae_'+Math.random().toString(36).slice(2);
-    var btn=document.createElement('button');
-    btn.textContent='Chat with '+clinic;
-    btn.style.cssText='position:fixed;bottom:20px;right:20px;z-index:99999;background:'+color+';color:#fff;border:none;border-radius:999px;padding:12px 18px;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.2)';
-    var box=document.createElement('div');
-    box.style.cssText='display:none;position:fixed;bottom:76px;right:20px;width:340px;max-width:calc(100vw - 32px);height:420px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;z-index:99999;box-shadow:0 16px 40px rgba(0,0,0,.2);flex-direction:column;overflow:hidden;font-family:system-ui,sans-serif';
-    box.innerHTML='<div style="background:'+color+';color:#fff;padding:12px 16px;font-weight:600;display:flex;justify-content:space-between;align-items:center"><span>'+clinic+' Reception</span><span id="ae-x" style="cursor:pointer">✕</span></div><div id="ae-log" style="flex:1;padding:12px;overflow-y:auto;font-size:13px;background:#faf9f6"><div style="background:#f2efe9;padding:8px 12px;border-radius:12px;margin-bottom:8px">Hi! How can we help you book an appointment or answer a question today?</div></div><form id="ae-f" style="display:flex;padding:8px;border-top:1px solid #e2e8f0;gap:6px"><input id="ae-i" placeholder="Type your question..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px"/><button type="submit" style="background:'+color+';color:#fff;border:none;border-radius:8px;padding:0 14px;font-weight:600;cursor:pointer">Send</button></form>';
-    document.body.appendChild(btn);document.body.appendChild(box);
-    btn.onclick=function(){box.style.display=box.style.display==='flex'?'none':'flex';};
-    box.querySelector('#ae-x').onclick=function(){box.style.display='none';};
-    box.querySelector('#ae-f').onsubmit=async function(e){
-      e.preventDefault();var i=box.querySelector('#ae-i');var m=i.value.trim();if(!m)return;i.value='';
-      var log=box.querySelector('#ae-log');
-      log.innerHTML+='<div style="text-align:right;margin-bottom:8px"><span style="display:inline-block;background:'+color+';color:#fff;padding:8px 12px;border-radius:12px">'+m.replace(/</g,'&lt;')+'</span></div>';
-      var r='Thanks! Please leave your name and phone number and our team will confirm.';
-      try{var res=await fetch(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,clinicName:clinic,sessionId:sid})});if(res.ok){var d=await res.json();if(d.reply)r=d.reply;}}catch(_){}
-      log.innerHTML+='<div style="margin-bottom:8px"><span style="display:inline-block;background:#f2efe9;color:#16221f;padding:8px 12px;border-radius:12px">'+r+'</span></div>';
-      log.scrollTop=log.scrollHeight;
-    };
-  })();`);
-});
-
-app.post('/api/learn', async (req, res) => {
-  const { clinicName = 'Aetheris', fact } = req.body || {};
-  if (!fact) return res.status(400).json({ error: 'fact is required' });
-  await addClinicKnowledge(clinicName, fact);
-  res.json({ learned: true, clinicName, fact });
-});
-
+// 1. Adaptive Multi-Turn Customer Chat & Contact Capture
 app.post('/api/chat', async (req, res) => {
   try {
-    const { message, customerEmail, clinicName, sessionId } = req.body;
-    const clinic = clinicName || 'Aetheris';
+    const { message, customerEmail, customerName, customerPhone, clinicName, sessionId } = req.body;
+    if (!message || !String(message).trim()) {
+      return res.status(400).json({ error: 'Message is required' });
+    }
+    const clinic = (clinicName || 'Aetheris').trim();
+    const cleanMsg = String(message).trim();
+    const contact = extractContactDetails(cleanMsg, customerEmail, customerName, customerPhone);
+
     state.pendingQueue += 1;
     checkAutoScale();
-    const [history, learnedFacts] = await Promise.all([
-      getSessionHistory(sessionId),
-      getClinicKnowledge(clinic)
+
+    const [facts, history] = await Promise.all([
+      getClinicFacts(clinic),
+      getChatHistory(sessionId, clinic)
     ]);
-    const reply = await askAI(message, clinic, history, learnedFacts);
-    await appendSessionMessage(sessionId, clinic, 'user', message);
-    await appendSessionMessage(sessionId, clinic, 'assistant', reply);
-    await saveLead({
-      clinic,
-      email: customerEmail || 'web-visitor',
-      inquiry: message,
-      reply,
-      stage: String(message).startsWith('TRIAL') ? 'Trial Requested' : 'Replied',
-      createdAt: new Date().toISOString()
-    });
+
+    const learnedBlock = facts.length
+      ? `\nKnown clinic facts & rules you have learned for ${clinic}:\n- ${facts.join('\n- ')}`
+      : '';
+
+    const systemPrompt = `You are a warm, attentive, human-sounding front-desk receptionist for ${clinic}.
+Do NOT use robotic scripts or repeat questions the visitor already answered in the conversation history.
+If a visitor describes severe pain, swelling, fever, or trouble breathing or swallowing, remind them to call 911 or go to the nearest ER immediately.
+Read the conversation carefully, respond directly and empathetically to what they just said, and naturally ask the next most helpful follow-up question to move them toward booking or getting their answer (such as preferred time, service needed, name, or phone/email).
+Keep replies concise (2 to 4 sentences).${learnedBlock}`;
+
+    const reply = await askGemini(systemPrompt, history, cleanMsg);
+
+    await saveChatTurn(sessionId, clinic, 'user', cleanMsg);
+    await saveChatTurn(sessionId, clinic, 'model', reply);
+
+    if (pool) {
+      await pool.query(
+        'INSERT INTO leads (clinic, email, visitor_name, visitor_phone, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+        [clinic, contact.email, contact.name, contact.phone, cleanMsg, reply, 'Replied']
+      );
+    } else {
+      state.leads.unshift({
+        id: state.leads.length + 1,
+        clinic,
+        email: contact.email,
+        visitor_name: contact.name,
+        visitor_phone: contact.phone,
+        inquiry: cleanMsg,
+        reply,
+        stage: 'Replied',
+        created_at: new Date().toISOString()
+      });
+    }
+
+    if (cleanMsg.toUpperCase().startsWith('TRIAL REQUEST:')) {
+      sendOwnerAlert(`New Aetheris Trial Request: ${clinic}`, `Details: ${cleanMsg}\nEmail: ${contact.email}`);
+    }
+
     state.pendingQueue = Math.max(0, state.pendingQueue - 1);
     state.agents[0].tasksDone += 1;
-    if (String(message).startsWith('TRIAL')) {
-      notifyOwner(`New Aetheris Trial Request: ${message}`, `Email: ${customerEmail || 'none'}\nDetails: ${message}`);
-    }
-    res.json({ reply, provider: state.lastAiProvider, agents: state.agents.length });
+
+    res.json({
+      reply,
+      agents: state.agents.length,
+      provider: state.lastAiProvider
+    });
   } catch (err) {
     res.status(500).json({ error: 'Agent failed to respond', details: err.message });
   }
 });
 
+// 2. Dynamic Clinic Learning Endpoints (Admin-Protected)
+app.post('/api/learn', requireAdmin, async (req, res) => {
+  const { clinicName, fact } = req.body;
+  if (!fact || !String(fact).trim()) {
+    return res.status(400).json({ error: 'fact is required' });
+  }
+  const clinic = (clinicName || 'Aetheris').trim();
+  const cleanFact = String(fact).trim();
+
+  if (pool) {
+    try {
+      await pool.query('INSERT INTO clinic_knowledge (clinic, fact) VALUES ($1, $2)', [clinic, cleanFact]);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  } else {
+    const key = clinic.toLowerCase();
+    state.memoryKnowledge[key] = state.memoryKnowledge[key] || [];
+    state.memoryKnowledge[key].push(cleanFact);
+  }
+  res.json({ status: 'learned', clinic, fact: cleanFact });
+});
+
+app.get('/api/learn', requireAdmin, async (req, res) => {
+  const clinic = (req.query.clinic || 'Aetheris').trim();
+  const facts = await getClinicFacts(clinic);
+  res.json({ clinic, facts });
+});
+
+// 3. Drop-In Embeddable Receptionist Widget
+app.get('/widget.js', (req, res) => {
+  res.type('application/javascript');
+  res.send(`(function(){
+  var s=document.currentScript;
+  var clinic=(s&&s.getAttribute('data-clinic'))||'Our Clinic';
+  var color=(s&&s.getAttribute('data-color'))||'#1E5F4B';
+  var base=(s&&s.src)?new URL(s.src).origin:'';
+  var sid='w-'+Math.random().toString(36).slice(2,11);
+  var btn=document.createElement('button');
+  btn.textContent='Chat with '+clinic;
+  btn.style.cssText='position:fixed;bottom:20px;right:20px;z-index:99999;background:'+color+';color:#fff;border:none;border-radius:999px;padding:12px 18px;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.18)';
+  var box=document.createElement('div');
+  box.style.cssText='display:none;position:fixed;bottom:74px;right:20px;z-index:99999;width:330px;max-width:90vw;background:#fff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;box-shadow:0 16px 40px rgba(0,0,0,.2);font:14px system-ui,sans-serif';
+  box.innerHTML='<div style="background:'+color+';color:#fff;padding:12px 16px;font-weight:600">'+clinic+' Reception</div><div id="aeth-msgs" style="height:260px;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:#faf9f6"></div><form id="aeth-form" style="display:flex;border-top:1px solid #e2e8f0"><input id="aeth-in" placeholder="Ask a question..." style="flex:1;border:none;padding:10px 12px;outline:none;font-size:14px"/><button style="background:'+color+';color:#fff;border:none;padding:0 16px;font-weight:600;cursor:pointer">Send</button></form>';
+  document.body.appendChild(btn);document.body.appendChild(box);
+  btn.onclick=function(){box.style.display=box.style.display==='none'?'block':'none';};
+  var msgs=box.querySelector('#aeth-msgs');
+  function add(t,me){var d=document.createElement('div');d.textContent=t;d.style.cssText='padding:8px 12px;border-radius:12px;max-width:85%;align-self:'+(me?'flex-end;background:'+color+';color:#fff':'flex-start;background:#fff;border:1px solid #e6e3dc;color:#16221f');msgs.appendChild(d);msgs.scrollTop=msgs.scrollHeight;}
+  add('Hi! Welcome to '+clinic+'. How can I help you today?',false);
+  box.querySelector('#aeth-form').onsubmit=async function(e){
+    e.preventDefault();var inp=box.querySelector('#aeth-in');var txt=inp.value.trim();if(!txt)return;
+    add(txt,true);inp.value='';
+    try{var r=await fetch(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:txt,clinicName:clinic,sessionId:sid})});var d=await r.json();add(d.reply||'Thanks for reaching out!',false);}catch(_){add('Please leave your name and number and we will call you back shortly.',false);}
+  };
+})();`);
+});
+
+// 4. Stripe Subscription Checkout
 app.post('/api/checkout', async (req, res) => {
-  if (!STRIPE_SECRET_KEY) return res.status(400).json({ error: 'STRIPE_SECRET_KEY is not configured.' });
+  if (!STRIPE_SECRET_KEY) {
+    return res.status(400).json({ error: 'Stripe is not configured yet.' });
+  }
   try {
-    const { plan = 'Growth Practice', price = 599 } = req.body || {};
+    const { plan, price } = req.body;
+    const unitAmount = Math.round(Number(price || 299) * 100);
     const origin = `${req.protocol}://${req.get('host')}`;
     const params = new URLSearchParams({
       mode: 'subscription',
       success_url: `${origin}/?checkout=success`,
       cancel_url: `${origin}/?checkout=cancelled`,
-      'line_items[0][price_data][currency]': 'usd',
-      'line_items[0][price_data][product_data][name]': `Aetheris - ${plan}`,
-      'line_items[0][price_data][unit_amount]': String(Math.round(Number(price) * 100)),
+      'line_items[0][price_data][currency]': 'cad',
+      'line_items[0][price_data][product_data][name]': `Aetheris — ${plan || 'Clinic Receptionist'}`,
+      'line_items[0][price_data][unit_amount]': String(unitAmount),
       'line_items[0][price_data][recurring][interval]': 'month',
       'line_items[0][quantity]': '1'
     });
-    const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+    const r = await fetch('https://api.stripe.com/v1/checkout/sessions', {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${STRIPE_SECRET_KEY}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        Authorization: `Bearer ${STRIPE_SECRET_KEY}`,
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
       body: params.toString()
     });
-    const session = await stripeRes.json();
-    if (!stripeRes.ok) return res.status(400).json({ error: session?.error?.message || 'Stripe error' });
-    res.json({ url: session.url });
+    const data = await r.json();
+    if (!r.ok) return res.status(400).json({ error: data?.error?.message || 'Stripe checkout failed' });
+    res.json({ url: data.url });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.post('/api/outreach', async (req, res) => {
+// 5. Automated Email Outreach (Admin-Protected)
+app.post('/api/outreach', requireAdmin, async (req, res) => {
   const { toEmail, companyName } = req.body;
-  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) return res.status(400).json({ error: 'Configure SMTP_USER and SMTP_PASS in Render.' });
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    return res.status(400).json({ error: 'Configure SMTP_USER and SMTP_PASS in Render to send real emails.' });
+  }
   try {
-    const emailBody = await askAI(`Write a short, warm 3-sentence email to ${companyName} offering a free 14-day trial of our 24/7 after-hours clinic receptionist.`);
+    const emailBody = await askGemini(
+      'Write concise, warm, non-spammy 3-sentence outreach emails for a clinic after-hours AI receptionist service called Aetheris.',
+      [],
+      `Write a short 3-sentence outreach email to ${companyName} offering a free 14-day trial of Aetheris so they stop losing evening and weekend patients to voicemail.`
+    );
     const transporter = nodemailer.createTransport({
       host: process.env.SMTP_HOST || 'smtp.gmail.com',
       port: Number(process.env.SMTP_PORT || 587),
       secure: false,
       auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
     });
-    await transporter.sendMail({ from: process.env.SMTP_USER, to: toEmail, subject: `After-hours patient coverage for ${companyName}`, text: emailBody });
+    await transporter.sendMail({
+      from: process.env.SMTP_USER,
+      to: toEmail,
+      subject: `Quick after-hours patient idea for ${companyName}`,
+      text: emailBody
+    });
     res.json({ status: 'sent', toEmail, preview: emailBody });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.get('/api/status', async (req, res) => {
-  let dbLeads = state.leads.slice(0, 20);
-  let leadsCount = state.leads.length;
-  if (pool) {
-    try {
-      const r = await pool.query('SELECT id, clinic, email, inquiry, reply, stage, created_at FROM leads ORDER BY id DESC LIMIT 20');
-      const c = await pool.query('SELECT COUNT(*)::int AS count FROM leads');
-      dbLeads = r.rows;
-      leadsCount = c.rows[0]?.count ?? dbLeads.length;
-    } catch (_) {}
-  }
+// 6. Public Health Check (Zero PII / Zero Fake Metrics)
+app.get('/api/status', (req, res) => {
   res.json({
     status: 'ok',
-    aiConfigured: Boolean(OPENAI_API_KEY || GEMINI_API_KEY),
+    aiConfigured: Boolean(GEMINI_API_KEY),
     geminiConfigured: Boolean(GEMINI_API_KEY),
     lastAiProvider: state.lastAiProvider,
     lastAiError: state.lastAiError,
     stripeConfigured: Boolean(STRIPE_SECRET_KEY),
     dbConfigured: Boolean(pool),
-    widgetReady: true,
-    agents: state.agents,
-    leadsCount,
-    leads: dbLeads,
-    mrr: state.mrr
+    widgetReady: true
   });
 });
 
-app.listen(PORT, () => console.log(`Aetheris running on port ${PORT}`));
+// 7. Admin Status & Leads (Protected by ADMIN_PASSWORD)
+app.get('/api/admin/status', requireAdmin, async (req, res) => {
+  let leads = state.leads;
+  let leadsCount = state.leads.length;
+  if (pool) {
+    try {
+      const countRes = await pool.query('SELECT COUNT(*)::int AS cnt FROM leads');
+      leadsCount = countRes.rows[0]?.cnt || 0;
+      const rowsRes = await pool.query(
+        'SELECT id, clinic, email, visitor_name, visitor_phone, inquiry, reply, stage, created_at FROM leads ORDER BY id DESC LIMIT 20'
+      );
+      leads = rowsRes.rows;
+    } catch (_) {}
+  }
+  res.json({
+    status: 'ok',
+    aiConfigured: Boolean(GEMINI_API_KEY),
+    lastAiProvider: state.lastAiProvider,
+    lastAiError: state.lastAiError,
+    stripeConfigured: Boolean(STRIPE_SECRET_KEY),
+    dbConfigured: Boolean(pool),
+    agents: state.agents,
+    leadsCount,
+    leads
+  });
+});
+
+app.listen(PORT, () => {
+  console.log(`Aetheris AI server running on port ${PORT}`);
+});

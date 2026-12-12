@@ -59,7 +59,7 @@
           Stop losing evening &amp; weekend patients to <span class="italic text-[#1E5F4B]">voicemail.</span>
         </h1>
         <p class="text-base sm:text-lg text-[#4A5853] leading-relaxed">
-          When your front desk closes at 5 PM, new patients don't leave voicemails—they call the next clinic on Google. Aetheris answers their questions warmly in seconds and books them onto your schedule before morning.
+          When your front desk closes at 5 PM, new patients don't leave voicemails—they call the next clinic on Google. Aetheris answers their questions warmly in seconds and captures their preferred time and contact details for your front desk to confirm.
         </p>
         <div class="flex flex-wrap items-center gap-3 pt-1">
           <button type="button" data-scroll="trial-section" class="scroll-link px-6 py-3 rounded-xl bg-[#1E5F4B] hover:bg-[#174A3B] text-white font-semibold text-sm shadow-sm transition">
@@ -141,8 +141,8 @@
         </div>
         <div class="warm-card rounded-2xl p-6 space-y-2">
           <div class="text-xs font-bold uppercase tracking-wider text-[#1E5F4B]">Step 3 • Every Morning</div>
-          <h3 class="font-semibold text-lg text-[#16221F]">Wake up to booked leads</h3>
-          <p class="text-sm text-[#4A5853]">Every overnight inquiry, phone number, and requested time slot lands straight in your morning inbox ready to confirm.</p>
+          <h3 class="font-semibold text-lg text-[#16221F]">Wake up to ready-to-confirm requests</h3>
+          <p class="text-sm text-[#4A5853]">Every overnight inquiry, name, phone number, and requested time slot is logged and sent to your morning inbox ready to confirm.</p>
         </div>
       </div>
     </section>
@@ -169,6 +169,7 @@
           </div>
         </div>
 
+        <p class="text-[11px] text-[#6B7A75]">Demo notice: Please do not enter sensitive medical history or health card numbers. For severe swelling or trouble breathing/swallowing, call 911.</p>
         <form id="public-chat-form" class="flex gap-2">
           <input id="public-chat-input" type="text" placeholder="Type a patient question (e.g. 'How much is a checkup?')..." class="flex-1 bg-[#FAF9F6] border border-[#D8D4CA] rounded-xl px-4 py-2.5 text-sm text-[#16221F] placeholder-[#8A9691] focus:outline-none focus:border-[#1E5F4B]" />
           <button type="submit" class="px-5 py-2.5 rounded-xl bg-[#1E5F4B] hover:bg-[#174A3B] text-white font-semibold text-sm transition">Send</button>
@@ -181,7 +182,7 @@
       <div class="max-w-5xl mx-auto px-4 sm:px-6 space-y-8">
         <div class="text-center space-y-2">
           <h2 class="font-serif-display text-3xl text-[#16221F]">Straightforward Pricing</h2>
-          <p class="text-sm text-[#5C6B66]">One recovered patient pays for the entire month. Start free for 14 days.</p>
+          <p class="text-sm text-[#5C6B66]">In Ontario, a single new-patient exam, X-rays, and cleaning typically totals $250–$400+—recovering just one after-hours patient covers the month. Start free for 14 days.</p>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -208,15 +209,15 @@
                 <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-[#E9F2EE] text-[#1E5F4B]">Multi-Location</span>
               </div>
               <div class="text-4xl font-bold text-[#16221F]">$599<span class="text-sm font-normal text-[#5C6B66]">/month</span></div>
-              <p class="text-sm text-[#4A5853]">Everything in Single Clinic plus multi-location routing, missed-call text-back, and automated patient follow-ups.</p>
+              <p class="text-sm text-[#4A5853]">Everything in Single Clinic for practices with multiple locations or separate practitioner pages.</p>
               <ul class="space-y-2 text-xs text-[#4A5853] pt-2">
-                <li class="flex items-center gap-2"><i data-lucide="check" class="w-4 h-4 text-[#1E5F4B]"></i> Up to 3 clinic locations</li>
-                <li class="flex items-center gap-2"><i data-lucide="check" class="w-4 h-4 text-[#1E5F4B]"></i> Automated recall &amp; no-show follow-ups</li>
-                <li class="flex items-center gap-2"><i data-lucide="check" class="w-4 h-4 text-[#1E5F4B]"></i> Priority support &amp; monthly ROI report</li>
+                <li class="flex items-center gap-2"><i data-lucide="check" class="w-4 h-4 text-[#1E5F4B]"></i> Up to 3 clinic websites or locations</li>
+                <li class="flex items-center gap-2"><i data-lucide="check" class="w-4 h-4 text-[#1E5F4B]"></i> Custom knowledge base per location</li>
+                <li class="flex items-center gap-2"><i data-lucide="check" class="w-4 h-4 text-[#1E5F4B]"></i> Priority setup &amp; lead-routing support</li>
               </ul>
             </div>
-            <button type="button" class="btn-checkout w-full py-3 rounded-xl bg-white hover:bg-[#F2EFE9] text-[#16221F] font-semibold text-sm border border-[#16221F] transition" data-plan="Growth Practice" data-price="599">
-              Subscribe Now ($599/mo)
+            <button type="button" class="btn-trial-pick w-full py-3 rounded-xl bg-white hover:bg-[#F2EFE9] text-[#16221F] font-semibold text-sm border border-[#16221F] transition" data-plan="Growth Practice ($599/mo)">
+              Start 14-Day Free Trial
             </button>
           </div>
         </div>
@@ -246,51 +247,25 @@
 
   </main>
 
-  <!-- Hidden Owner Console Modal/View (Tucked cleanly in Footer) -->
-  <section id="owner-panel" class="hidden max-w-5xl mx-auto w-full px-4 sm:px-6 py-10 space-y-6">
-    <div class="flex items-center justify-between border-b border-[#E6E3DC] pb-4">
-      <div>
-        <h2 class="font-serif-display text-2xl text-[#16221F]">Owner Console</h2>
-        <p class="text-xs text-[#5C6B66]">Backend status, auto-scaling agents, and direct clinic outreach.</p>
+  <!-- Privacy & Compliance Modal -->
+  <div id="privacy-modal" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-xl border border-[#E6E3DC]">
+      <div class="flex items-center justify-between">
+        <h3 class="font-serif-display text-xl text-[#16221F]">Privacy &amp; Data Handling</h3>
+        <button type="button" id="btn-close-privacy" class="text-xs font-semibold text-[#5C6B66] hover:text-[#16221F]">Close</button>
       </div>
-      <button type="button" id="btn-close-owner" class="px-4 py-2 rounded-lg bg-[#16221F] text-white text-xs font-semibold">Back to Public Site</button>
-    </div>
-
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-      <div class="warm-card rounded-xl p-4">
-        <div class="text-xs text-[#5C6B66]">Active Agents</div>
-        <div id="owner-agents" class="text-2xl font-bold text-[#1E5F4B] mt-1">3</div>
-      </div>
-      <div class="warm-card rounded-xl p-4">
-        <div class="text-xs text-[#5C6B66]">Captured Leads</div>
-        <div id="owner-leads" class="text-2xl font-bold text-[#16221F] mt-1">0</div>
-      </div>
-      <div class="warm-card rounded-xl p-4">
-        <div class="text-xs text-[#5C6B66]">OpenAI Status</div>
-        <div id="owner-ai" class="text-sm font-bold text-[#5C6B66] mt-2">Checking...</div>
-      </div>
-      <div class="warm-card rounded-xl p-4">
-        <div class="text-xs text-[#5C6B66]">Stripe Status</div>
-        <div id="owner-stripe" class="text-sm font-bold text-[#5C6B66] mt-2">Checking...</div>
+      <div class="text-xs sm:text-sm text-[#4A5853] space-y-2.5 leading-relaxed">
+        <p><strong>Public Demo:</strong> Messages entered in the homepage demo are used only to demonstrate the receptionist and log your preview request. Please do not submit sensitive medical records or health card numbers.</p>
+        <p><strong>Clinic Deployments (Ontario / Canada):</strong> Client clinics receive access-controlled lead storage and configurable retention. Clinic outreach follows consent-based Canadian Anti-Spam Legislation (CASL) practices, and clinics remain responsible for their own PHIPA patient notice and consent policies.</p>
       </div>
     </div>
-
-    <div class="warm-card rounded-2xl p-6 space-y-3">
-      <h3 class="font-semibold text-[#16221F]">Send Clinic Outreach Email (`/api/outreach`)</h3>
-      <form id="outreach-form" class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <input id="outreach-company" type="text" required placeholder="Clinic Name" class="bg-[#FAF9F6] border border-[#D8D4CA] rounded-xl px-3 py-2 text-sm" />
-        <input id="outreach-email" type="email" required placeholder="Clinic Email" class="bg-[#FAF9F6] border border-[#D8D4CA] rounded-xl px-3 py-2 text-sm" />
-        <button type="submit" class="py-2 rounded-xl bg-[#1E5F4B] text-white text-sm font-semibold">Send Pitch</button>
-      </form>
-      <div id="outreach-result" class="hidden text-xs text-[#4A5853] bg-[#F2EFE9] rounded-xl p-3"></div>
-    </div>
-  </section>
+  </div>
 
   <!-- Minimal Trustworthy Footer -->
   <footer class="border-t border-[#E6E3DC] py-6 bg-[#FAF9F6]">
     <div class="max-w-6xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#6B7A75]">
-      <div>© 2026 Aetheris • Richmond Hill, Ontario</div>
-      <button type="button" id="btn-open-owner" class="hover:text-[#16221F] underline">Owner Console</button>
+      <div>© 2026 Aetheris • Built in Richmond Hill, Ontario</div>
+      <button type="button" id="btn-open-privacy" class="hover:text-[#16221F] underline">Privacy &amp; Data Handling</button>
     </div>
   </footer>
 
@@ -396,41 +371,12 @@
         });
       });
 
-      // Owner Console Toggle
-      document.getElementById('btn-open-owner').addEventListener('click', () => {
-        document.getElementById('public-site').classList.add('hidden');
-        document.getElementById('owner-panel').classList.remove('hidden');
-        fetch('/api/status').then(r => r.json()).then(d => {
-          document.getElementById('owner-agents').textContent = d.agents ? d.agents.length : 3;
-          document.getElementById('owner-leads').textContent = d.leadsCount || 0;
-          document.getElementById('owner-ai').textContent = d.aiConfigured ? 'Live' : 'Not Set';
-          document.getElementById('owner-stripe').textContent = d.stripeConfigured ? 'Live' : 'Not Set';
-        }).catch(() => {});
+      // Privacy Modal
+      document.getElementById('btn-open-privacy').addEventListener('click', () => {
+        document.getElementById('privacy-modal').classList.remove('hidden');
       });
-      document.getElementById('btn-close-owner').addEventListener('click', () => {
-        document.getElementById('owner-panel').classList.add('hidden');
-        document.getElementById('public-site').classList.remove('hidden');
-      });
-
-      document.getElementById('outreach-form').addEventListener('submit', async e => {
-        e.preventDefault();
-        const out = document.getElementById('outreach-result');
-        out.classList.remove('hidden');
-        out.textContent = 'Sending...';
-        try {
-          const res = await fetch('/api/outreach', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              companyName: document.getElementById('outreach-company').value.trim(),
-              toEmail: document.getElementById('outreach-email').value.trim()
-            })
-          });
-          const data = await res.json();
-          out.textContent = res.ok ? `Sent: ${data.preview}` : (data.error || 'Configure SMTP in Render.');
-        } catch (_) {
-          out.textContent = 'Outreach requires live Render server.';
-        }
+      document.getElementById('btn-close-privacy').addEventListener('click', () => {
+        document.getElementById('privacy-modal').classList.add('hidden');
       });
     });
   </script>
