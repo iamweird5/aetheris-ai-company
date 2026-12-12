@@ -43,17 +43,18 @@ const state = {
   memoryKnowledge: {}
 };
 
-function rateLimit(maxPerMinute) {
+function rateLimit(bucket, maxPerMinute) {
   return (req, res, next) => {
     const ip = req.ip || 'unknown';
+    const key = `${bucket}:${ip}`;
     const now = Date.now();
-    const entry = state.rateLimits.get(ip) || { count: 0, resetAt: now + 60000 };
+    const entry = state.rateLimits.get(key) || { count: 0, resetAt: now + 60000 };
     if (now > entry.resetAt) {
       entry.count = 0;
       entry.resetAt = now + 60000;
     }
     entry.count += 1;
-    state.rateLimits.set(ip, entry);
+    state.rateLimits.set(key, entry);
     if (entry.count > maxPerMinute) {
       return res.status(429).json({ error: 'Too many requests. Please wait a minute and try again.' });
     }
@@ -113,12 +114,15 @@ async function initDb() {
 }
 initDb();
 
+const adminLimiter = rateLimit('admin', 10);
 function requireAdmin(req, res, next) {
+  adminLimiter(req, res, () => {
   const token = req.headers['x-admin-key'] || '';
   if (!ADMIN_PASSWORD || token !== ADMIN_PASSWORD) {
     return res.status(401).json({ error: 'Unauthorized. Set ADMIN_PASSWORD in Render and provide x-admin-key.' });
   }
   next();
+  });
 }
 
 function checkAutoScale() {
@@ -303,7 +307,7 @@ async function sendOwnerAlert(subject, text) {
 }
 
 // 1. Adaptive Multi-Turn Customer Chat & Single-Lead-Per-Session Capture
-app.post('/api/chat', rateLimit(20), async (req, res) => {
+app.post('/api/chat', rateLimit('chat', 20), async (req, res) => {
   try {
     const { message, customerEmail, customerName, customerPhone, clinicName, sessionId } = req.body;
     if (!message || !String(message).trim()) {
@@ -311,6 +315,9 @@ app.post('/api/chat', rateLimit(20), async (req, res) => {
     }
     const clinic = (clinicName || 'Aetheris').trim();
     const cleanMsg = String(message).trim();
+    if (cleanMsg.length > 1000) {
+      return res.status(400).json({ error: 'Message too long (max 1,000 characters).' });
+    }
     const contact = extractContactDetails(cleanMsg, customerEmail, customerName, customerPhone);
 
     state.pendingQueue += 1;
@@ -462,7 +469,7 @@ app.get('/widget.js', (req, res) => {
 });
 
 // 4. Stripe Subscription Checkout (Server-Enforced Pricing)
-app.post('/api/checkout', rateLimit(10), async (req, res) => {
+app.post('/api/checkout', rateLimit('checkout', 10), async (req, res) => {
   if (!STRIPE_SECRET_KEY) {
     return res.status(400).json({ error: 'Stripe is not configured yet.' });
   }
@@ -498,7 +505,10 @@ app.post('/api/checkout', rateLimit(10), async (req, res) => {
 
 // 5. Automated Email Outreach (Admin-Protected + CASL Footer)
 app.post('/api/outreach', requireAdmin, async (req, res) => {
-  const { toEmail, companyName } = req.body;
+  const { toEmail, companyName, hasConsent } = req.body;
+  if (!hasConsent) {
+    return res.status(400).json({ error: 'CASL check: confirm express or implied consent (hasConsent: true) before sending.' });
+  }
   if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
     return res.status(400).json({ error: 'Configure SMTP_USER and SMTP_PASS in Render to send real emails.' });
   }
@@ -508,7 +518,8 @@ app.post('/api/outreach', requireAdmin, async (req, res) => {
       [],
       `Write a short 3-sentence outreach email to ${companyName} offering a free 14-day trial of Aetheris so they stop losing evening and weekend patients to voicemail.`
     );
-    const caslFooter = `\n\n---\nSent by Aetheris (Richmond Hill, ON) • ${process.env.SMTP_USER}\nReply "STOP" or email ${process.env.SMTP_USER} to opt out of future emails.`;
+    const mailingAddress = process.env.OUTREACH_ADDRESS || 'Richmond Hill, ON, Canada (set OUTREACH_ADDRESS in Render)';
+    const caslFooter = `\n\n---\nSent by Aetheris • ${mailingAddress} • ${process.env.SMTP_USER}\nReply "STOP" or email ${process.env.SMTP_USER} to unsubscribe.`;
     const fullBody = emailBody + caslFooter;
 
     const transporter = nodemailer.createTransport({
