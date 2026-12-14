@@ -248,7 +248,7 @@ async function askGemini(systemPrompt, history, userMessage) {
     return safeFallbackReply(userMessage);
   }
 
-  const models = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
   const contents = buildGeminiContents(history, userMessage);
   let lastErr = '';
 
@@ -258,7 +258,7 @@ async function askGemini(systemPrompt, history, userMessage) {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(5000),
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents
@@ -341,63 +341,6 @@ Keep replies concise (2 to 4 sentences).${learnedBlock}`;
 
     const reply = await askGemini(systemPrompt, history, cleanMsg);
 
-    await saveChatTurn(sessionId, clinic, 'user', cleanMsg);
-    await saveChatTurn(sessionId, clinic, 'model', reply);
-
-    if (pool) {
-      let existing = null;
-      if (sessionId) {
-        const found = await pool.query('SELECT id FROM leads WHERE session_id = $1 LIMIT 1', [sessionId]);
-        existing = found.rows[0] || null;
-      }
-      if (existing) {
-        await pool.query(
-          `UPDATE leads SET
-            email = COALESCE($1, email),
-            visitor_name = COALESCE($2, visitor_name),
-            visitor_phone = COALESCE($3, visitor_phone),
-            inquiry = inquiry || E'\n' || $4,
-            reply = $5
-          WHERE id = $6`,
-          [contact.email, contact.name, contact.phone, cleanMsg, reply, existing.id]
-        );
-      } else {
-        await pool.query(
-          'INSERT INTO leads (session_id, clinic, email, visitor_name, visitor_phone, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
-          [sessionId || null, clinic, contact.email || 'web-visitor', contact.name, contact.phone, cleanMsg, reply, 'Replied']
-        );
-      }
-    } else {
-      const existing = sessionId ? state.leads.find(l => l.session_id === sessionId) : null;
-      if (existing) {
-        if (contact.email) existing.email = contact.email;
-        if (contact.name) existing.visitor_name = contact.name;
-        if (contact.phone) existing.visitor_phone = contact.phone;
-        existing.inquiry += '\n' + cleanMsg;
-        existing.reply = reply;
-      } else {
-        state.leads.unshift({
-          id: state.leads.length + 1,
-          session_id: sessionId || null,
-          clinic,
-          email: contact.email || 'web-visitor',
-          visitor_name: contact.name,
-          visitor_phone: contact.phone,
-          inquiry: cleanMsg,
-          reply,
-          stage: 'Replied',
-          created_at: new Date().toISOString()
-        });
-      }
-    }
-
-    if (cleanMsg.toUpperCase().startsWith('TRIAL REQUEST:') || contact.phone || contact.email) {
-      sendOwnerAlert(
-        `New Aetheris Lead: ${clinic}`,
-        `Name: ${contact.name || 'Not provided'}\nPhone: ${contact.phone || 'Not provided'}\nEmail: ${contact.email || 'Not provided'}\nMessage: ${cleanMsg}`
-      );
-    }
-
     state.pendingQueue = Math.max(0, state.pendingQueue - 1);
     state.agents[0].tasksDone += 1;
 
@@ -406,6 +349,70 @@ Keep replies concise (2 to 4 sentences).${learnedBlock}`;
       agents: state.agents.length,
       provider: state.lastAiProvider
     });
+
+    // Save history, leads, and alerts in the background after replying
+    (async () => {
+      try {
+        await saveChatTurn(sessionId, clinic, 'user', cleanMsg);
+        await saveChatTurn(sessionId, clinic, 'model', reply);
+
+        if (pool) {
+          let existing = null;
+          if (sessionId) {
+            const found = await pool.query('SELECT id FROM leads WHERE session_id = $1 LIMIT 1', [sessionId]);
+            existing = found.rows[0] || null;
+          }
+          if (existing) {
+            await pool.query(
+              `UPDATE leads SET
+                email = COALESCE($1, email),
+                visitor_name = COALESCE($2, visitor_name),
+                visitor_phone = COALESCE($3, visitor_phone),
+                inquiry = inquiry || E'\n' || $4,
+                reply = $5
+              WHERE id = $6`,
+              [contact.email, contact.name, contact.phone, cleanMsg, reply, existing.id]
+            );
+          } else {
+            await pool.query(
+              'INSERT INTO leads (session_id, clinic, email, visitor_name, visitor_phone, inquiry, reply, stage) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+              [sessionId || null, clinic, contact.email || 'web-visitor', contact.name, contact.phone, cleanMsg, reply, 'Replied']
+            );
+          }
+        } else {
+          const existing = sessionId ? state.leads.find(l => l.session_id === sessionId) : null;
+          if (existing) {
+            if (contact.email) existing.email = contact.email;
+            if (contact.name) existing.visitor_name = contact.name;
+            if (contact.phone) existing.visitor_phone = contact.phone;
+            existing.inquiry += '\n' + cleanMsg;
+            existing.reply = reply;
+          } else {
+            state.leads.unshift({
+              id: state.leads.length + 1,
+              session_id: sessionId || null,
+              clinic,
+              email: contact.email || 'web-visitor',
+              visitor_name: contact.name,
+              visitor_phone: contact.phone,
+              inquiry: cleanMsg,
+              reply,
+              stage: 'Replied',
+              created_at: new Date().toISOString()
+            });
+          }
+        }
+
+        if (cleanMsg.toUpperCase().startsWith('TRIAL REQUEST:') || contact.phone || contact.email) {
+          sendOwnerAlert(
+            `New Aetheris Lead: ${clinic}`,
+            `Name: ${contact.name || 'Not provided'}\nPhone: ${contact.phone || 'Not provided'}\nEmail: ${contact.email || 'Not provided'}\nMessage: ${cleanMsg}`
+          );
+        }
+      } catch (bgErr) {
+        console.error('Background save error:', bgErr.message);
+      }
+    })();
   } catch (err) {
     res.status(500).json({ error: 'Agent failed to respond', details: err.message });
   }
