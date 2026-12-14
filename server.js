@@ -106,6 +106,18 @@ async function initDb() {
         created_at TIMESTAMPTZ DEFAULT NOW()
       );
     `);
+    const existingKnowledge = await pool.query(
+      "SELECT COUNT(*)::int AS cnt FROM clinic_knowledge WHERE LOWER(clinic) = 'aetheris'"
+    );
+    if ((existingKnowledge.rows[0]?.cnt || 0) === 0) {
+      await pool.query(
+        'INSERT INTO clinic_knowledge (clinic, fact) VALUES ($1, $2)',
+        [
+          'Aetheris',
+          'Open Mon-Fri 8:30 AM-6:00 PM and Sat 9:00 AM-3:00 PM (closed Sun). We hold daily emergency spots at 9:30 AM and 11:15 AM, and accept all major Canadian dental insurance with direct billing. Front desk confirms final bookings.'
+        ]
+      );
+    }
     await cleanupOldData();
     setInterval(cleanupOldData, 24 * 60 * 60 * 1000);
   } catch (err) {
