@@ -400,11 +400,22 @@
         const clean = text.trim().slice(0, 1000);
         const box = document.getElementById('chat-messages');
         appendChatBubble(box, clean, true);
+
+        const typingRow = document.createElement('div');
+        typingRow.className = 'flex justify-start';
+        const typingBubble = document.createElement('div');
+        typingBubble.className = 'bg-[#F2EFE9] text-[#5C6B66] italic rounded-2xl rounded-tl-none px-4 py-2.5 text-xs';
+        typingBubble.textContent = 'Typing...';
+        typingRow.appendChild(typingBubble);
+        box.appendChild(typingRow);
+        box.scrollTop = box.scrollHeight;
+
         let reply = '';
         try {
           const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: clean, sessionId: chatSessionId }) });
           if (res.ok) { const data = await res.json(); reply = data.reply; }
         } catch (_) {}
+        typingRow.remove();
         if (!reply) reply = fallbackReply(clean);
         appendChatBubble(box, reply, false);
       }
