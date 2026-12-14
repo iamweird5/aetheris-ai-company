@@ -3,7 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Aetheris — After-Hours Patient &amp; Client Concierge</title>
+  <title>Aetheris — The Front Desk That Never Sleeps</title>
+  <meta name="description" content="After-hours AI patient concierge for dental, medical & wellness clinics. Captures inquiries and preferred times 24/7." />
+  <meta property="og:title" content="Aetheris — The front desk that never sleeps" />
+  <meta property="og:description" content="Start a 14-day free trial. Answer after-hours patient questions in seconds and wake up to ready-to-confirm requests." />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -48,28 +51,54 @@
   <!-- PUBLIC WEBSITE -->
   <main id="public-site" class="flex-1">
 
-    <!-- Hero Section -->
-    <section class="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+    <!-- Hero Section (Notion-Inspired High-Contrast Showcase) -->
+    <section class="bg-gradient-to-br from-[#0F1229] via-[#16193B] to-[#0D2B24] text-white border-b border-white/10">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
       <div class="lg:col-span-6 space-y-6">
-        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#E9F2EE] text-[#1E5F4B] text-xs font-semibold">
-          <span class="w-2 h-2 rounded-full bg-[#1E5F4B]"></span>
+        <!-- Playful Glowing Icon Badges + Speed Lines (Inspired by Notion's Thumbnail) -->
+        <div class="flex items-center gap-4 pt-1">
+          <div class="flex items-center gap-2">
+            <div class="w-11 h-11 rounded-full bg-[#FB7185]/20 border-2 border-[#FB7185] shadow-[0_0_18px_rgba(251,113,133,0.45)] flex items-center justify-center">
+              <i data-lucide="phone-call" class="w-5 h-5 text-white"></i>
+            </div>
+            <div class="space-y-1">
+              <div class="w-8 h-0.5 bg-[#FB7185]/70 rounded-full"></div>
+              <div class="w-5 h-0.5 bg-[#FB7185]/40 rounded-full"></div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <div class="w-11 h-11 rounded-full bg-[#A78BFA]/20 border-2 border-[#A78BFA] shadow-[0_0_18px_rgba(167,139,250,0.45)] flex items-center justify-center">
+              <i data-lucide="message-circle" class="w-5 h-5 text-white"></i>
+            </div>
+            <div class="space-y-1">
+              <div class="w-8 h-0.5 bg-[#A78BFA]/70 rounded-full"></div>
+              <div class="w-5 h-0.5 bg-[#A78BFA]/40 rounded-full"></div>
+            </div>
+          </div>
+          <div class="w-11 h-11 rounded-full bg-[#34D399]/20 border-2 border-[#34D399] shadow-[0_0_18px_rgba(52,211,153,0.45)] flex items-center justify-center">
+            <i data-lucide="calendar-check" class="w-5 h-5 text-white"></i>
+          </div>
+        </div>
+
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-emerald-300 text-xs font-semibold">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
           Built for Dental, Medical &amp; Wellness Clinics
         </div>
-        <h1 class="font-serif-display text-4xl sm:text-5xl text-[#16221F] leading-[1.12] tracking-tight">
-          Stop losing evening &amp; weekend patients to <span class="italic text-[#1E5F4B]">voicemail.</span>
+        <h1 class="font-serif-display text-4xl sm:text-5xl text-white leading-[1.1] tracking-tight">
+          The front desk that <span class="italic text-emerald-300">never sleeps.</span>
         </h1>
-        <p class="text-base sm:text-lg text-[#4A5853] leading-relaxed">
-          When your front desk closes at 5 PM, new patients don't leave voicemails—they call the next clinic on Google. Aetheris answers their questions warmly in seconds and captures their preferred time and contact details for your front desk to confirm.
+        <p class="text-base sm:text-lg text-slate-300 leading-relaxed">
+          Stop losing 5 PM callers and morning callback hours. When your clinic closes, Aetheris answers new patients warmly in seconds and captures their preferred time and phone number so your staff can confirm them first thing.
         </p>
         <div class="flex flex-wrap items-center gap-3 pt-1">
-          <button type="button" data-scroll="trial-section" class="scroll-link px-6 py-3 rounded-xl bg-[#1E5F4B] hover:bg-[#174A3B] text-white font-semibold text-sm shadow-sm transition">
-            Try Free for 14 Days
+          <button type="button" data-scroll="trial-section" class="scroll-link px-6 py-3 rounded-xl bg-white hover:bg-slate-100 text-[#0F1229] font-semibold text-sm shadow-lg transition">
+            Free 14-Day Trial
           </button>
-          <button type="button" data-scroll="live-demo" class="scroll-link px-5 py-3 rounded-xl bg-white hover:bg-[#F2EFE9] text-[#16221F] font-medium text-sm border border-[#D8D4CA] transition">
-            See It Handle a Patient
+          <button type="button" data-scroll="live-demo" class="scroll-link px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-sm border border-white/20 transition">
+            Try Live Demo
           </button>
         </div>
-        <p class="text-xs text-[#6B7A75]">No credit card required to start • Live on your website in 48 hours • Cancel anytime</p>
+        <p class="text-xs text-slate-400">No credit card required • Live on your website in 48 hours • Cancel anytime</p>
       </div>
 
       <!-- Realistic Phone Mockup (Shows What It Actually Does) -->
@@ -110,6 +139,7 @@
           </div>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- Why We Built This (Human Story / Soul) -->
@@ -145,6 +175,26 @@
           <p class="text-sm text-[#4A5853]">Every overnight inquiry, name, phone number, and requested time slot is logged and sent to your morning inbox ready to confirm.</p>
         </div>
       </div>
+
+      <!-- Morning Handoff Preview -->
+      <div class="warm-card rounded-2xl p-6 sm:p-7 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 bg-[#FAF9F6]">
+        <div class="space-y-1.5 max-w-md">
+          <div class="text-xs font-bold uppercase tracking-wider text-[#1E5F4B]">What hits your inbox at 8:00 AM</div>
+          <h3 class="font-semibold text-lg text-[#16221F]">Every overnight patient, organized and ready to confirm</h3>
+          <p class="text-sm text-[#4A5853]">No digging through voicemails or messy transcripts—your front desk gets the patient's name, phone number, requested time, and reason for visit.</p>
+        </div>
+        <div class="w-full md:w-96 bg-white border border-[#E6E3DC] rounded-xl p-4 shadow-sm text-xs space-y-2">
+          <div class="flex items-center justify-between border-b border-[#F2EFE9] pb-2">
+            <span class="font-semibold text-[#16221F]">New Overnight Patient Request</span>
+            <span class="px-2 py-0.5 rounded-full bg-[#E9F2EE] text-[#1E5F4B] font-medium">8:00 AM</span>
+          </div>
+          <div class="text-[#4A5853] space-y-1">
+            <div><strong class="text-[#16221F]">Patient:</strong> Jordan M. • (905) 555-0144</div>
+            <div><strong class="text-[#16221F]">Requested:</strong> Tomorrow at 9:30 AM</div>
+            <div><strong class="text-[#16221F]">Reason:</strong> Molar pain (no swelling or fever reported)</div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- Interactive Live Demo -->
@@ -177,12 +227,38 @@
       </div>
     </section>
 
-    <!-- Pricing -->
+    <!-- Clinic FAQ (Answers Objections Before Pricing) -->
+    <section id="faq" class="max-w-4xl mx-auto px-4 sm:px-6 pb-14 space-y-6">
+      <div class="text-center space-y-1.5">
+        <h2 class="font-serif-display text-3xl text-[#16221F]">Common Clinic Questions</h2>
+        <p class="text-sm text-[#5C6B66]">Everything you need to know before trying a free 14-day preview.</p>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+        <div class="warm-card rounded-2xl p-5 space-y-1.5">
+          <h3 class="font-semibold text-[#16221F]">Do I have to connect my calendar?</h3>
+          <p class="text-xs sm:text-sm text-[#4A5853] leading-relaxed">No. Aetheris captures the patient's name, phone number, and preferred time and sends it to your front desk—so you never risk double-bookings or changing clinic software.</p>
+        </div>
+        <div class="warm-card rounded-2xl p-5 space-y-1.5">
+          <h3 class="font-semibold text-[#16221F]">What happens in a real emergency?</h3>
+          <p class="text-xs sm:text-sm text-[#4A5853] leading-relaxed">If a visitor mentions severe swelling, fever, or trouble breathing or swallowing, Aetheris immediately directs them to call 911 or go to the nearest emergency room.</p>
+        </div>
+        <div class="warm-card rounded-2xl p-5 space-y-1.5">
+          <h3 class="font-semibold text-[#16221F]">How long does setup take?</h3>
+          <p class="text-xs sm:text-sm text-[#4A5853] leading-relaxed">We build a custom preview trained on your clinic's hours and services within 24–48 hours. Your team only pastes one short snippet onto your site when ready.</p>
+        </div>
+        <div class="warm-card rounded-2xl p-5 space-y-1.5">
+          <h3 class="font-semibold text-[#16221F]">What happens after the 14-day trial?</h3>
+          <p class="text-xs sm:text-sm text-[#4A5853] leading-relaxed">No credit card is required to start. If your front desk loves the leads it brings in, you can choose a monthly plan below—otherwise we simply turn it off.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pricing (Framed as Post-Trial) -->
     <section id="pricing" class="sand-section border-t border-[#E6E3DC] py-14">
       <div class="max-w-5xl mx-auto px-4 sm:px-6 space-y-8">
         <div class="text-center space-y-2">
-          <h2 class="font-serif-display text-3xl text-[#16221F]">Straightforward Pricing</h2>
-          <p class="text-sm text-[#5C6B66]">In Ontario, a single new-patient exam, X-rays, and cleaning typically totals $250–$400+—recovering just one after-hours patient covers the month. Start free for 14 days.</p>
+          <h2 class="font-serif-display text-3xl text-[#16221F]">Simple Plans After Your Free Trial</h2>
+          <p class="text-sm text-[#5C6B66]">Test Aetheris on your own site for 14 days with zero credit card. In Ontario, one new-patient exam, X-rays, and cleaning typically totals $250–$400+—so one recovered patient covers the month.</p>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
